@@ -64,6 +64,10 @@ assert.match(proxmox, /smbiosUUID/);
 assert.match(proxmox, /--ciuser debian/);
 assert.match(proxmox, /--balloon 0/);
 assert.match(proxmox, /--onboot 0/);
-assert.match(proxmox, /--boot order=scsi0 --onboot 1/);
+assert.doesNotMatch(proxmox, /--boot order=scsi0 --onboot 1/);
+assert.match(proxmox, /qm set '\$REQUESTED_VMID' --onboot 1/);
+assert.ok(proxmox.indexOf("qm set '$REQUESTED_VMID' --onboot 1") >
+  proxmox.indexOf("curl --fail --silent --show-error --head https://get.k3s.io"),
+  'Automatic startup follows guest preparation checks');
 assert.doesNotMatch(proxmox, /qm destroy[^\n]*(?:--purge|--destroy-unreferenced-disks)/);
 console.log(`Documentation checks passed: ${blocks} Bash blocks, ${links} local links, compatibility anchors and shared-profile boundaries.`);

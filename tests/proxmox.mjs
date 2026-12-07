@@ -11,9 +11,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const text = fs.readFileSync(path.join(root, 'docs/proxmox.md'), 'utf8');
 const blocks = [...text.matchAll(/^```bash\n([\s\S]*?)^```\s*$/gm)].map(match => match[1]);
 const definition = blocks.find(block => block.startsWith('IMAGE_SELECTION='));
-const resumed = blocks.find(block => block.includes('printf -v NODE_Q'));
-assert.ok(definition && resumed, 'Expected executable recipe blocks');
+const resumed = blocks.find(block => block.includes('qm status'));
+const autostart = blocks.find(block => block.includes("--onboot 1"));
+assert.ok(definition && resumed && autostart, 'Expected executable recipe blocks');
 assert.match(resumed, /^set -euo pipefail\n/);
+assert.match(autostart, /^set -euo pipefail\n/);
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'proxmox-recipe-'));
 const installation = path.join(temporary, 'installation with spaces');
 const bin = path.join(temporary, 'bin');
@@ -33,7 +35,7 @@ const env = { PATH: `${bin}:${process.env.PATH}`, HOME: temporary,
   VM_IPV4_CIDR: '10.10.10.10/24', VM_GATEWAY: '10.10.10.1', VM_DNS: '192.168.178.1',
   IMAGE_METADATA: JSON.stringify(metadata), VMID: '100', VM_ID: 'vm-1', PVE_NODE: 'pve-example',
   PVE_SSH_CONFIG: '/independent path/config', PVE_SSH_HOST: 'pve-example',
-  LIVE_JSON: JSON.stringify({ smbios1: `uuid=${uuid}` }), FOLLOWUP: path.join(temporary, 'followup'),
+  LIVE_JSON: JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 1 }), FOLLOWUP: path.join(temporary, 'followup'),
 };
 function execute(block) {
   return spawnSync('bash', ['-c', block], { env, cwd: installation, encoding: 'utf8' });
@@ -71,19 +73,28 @@ try {
   assert.equal(fs.readFileSync(values, 'utf8'), retained);
   record.vms['vm-1'].observed = { vmid: 100, smbiosUUID: uuid };
   fs.writeFileSync(values, JSON.stringify(record));
-  result = execute(resumed);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.readFileSync(env.FOLLOWUP, 'utf8'), 'continued\n');
-  fs.unlinkSync(env.FOLLOWUP);
-  env.LIVE_JSON = JSON.stringify({ smbios1: 'uuid=11111111-1111-4111-8111-111111111111' });
-  result = execute(resumed);
-  assert.notEqual(result.status, 0, 'Reused VMID must fail closed on UUID mismatch');
-  assert.equal(fs.existsSync(env.FOLLOWUP), false);
-  env.API_FAIL = '1';
-  result = execute(resumed);
-  assert.notEqual(result.status, 0, 'Unavailable provider must stop the procedure');
-  assert.equal(fs.existsSync(env.FOLLOWUP), false);
-  console.log('PASS: documented image selection/record creation, preserved entries, duplicate refusal, native UUID match/mismatch and provider-failure stop boundaries; no live provider calls.');
+  for (const [name, block] of [['resume', resumed], ['automatic startup', autostart]]) {
+    env.API_FAIL = '0';
+    env.LIVE_JSON = JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 1 });
+    result = execute(block);
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+    assert.equal(fs.readFileSync(env.FOLLOWUP, 'utf8'), 'continued\n');
+    fs.unlinkSync(env.FOLLOWUP);
+    env.LIVE_JSON = JSON.stringify({ smbios1: 'uuid=11111111-1111-4111-8111-111111111111', onboot: 1 });
+    result = execute(block);
+    assert.notEqual(result.status, 0, `${name}: reused VMID must fail closed on UUID mismatch`);
+    assert.equal(fs.existsSync(env.FOLLOWUP), false);
+    env.LIVE_JSON = JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 1 });
+    env.API_FAIL = '1';
+    result = execute(block);
+    assert.notEqual(result.status, 0, `${name}: unavailable provider must stop the procedure`);
+    assert.equal(fs.existsSync(env.FOLLOWUP), false);
+  }
+  env.API_FAIL = '0';
+  env.LIVE_JSON = JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 0 });
+  result = execute(autostart);
+  assert.notEqual(result.status, 0, 'Automatic startup requires confirmed native onboot=1');
+  console.log('PASS: documented image selection/record creation, preserved entries, duplicate refusal, resume/autostart UUID and provider-error refusals, and autostart readback; no live provider calls.');
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }

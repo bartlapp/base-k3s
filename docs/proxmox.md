@@ -254,7 +254,7 @@ pvesh get "/nodes/$NODE/qemu/$VMID/config" --output-format json |
 printf '%s  %s\n' "$IMAGE_SHA512" "$IMAGE_FILE" | sha512sum -c -
 qm set "$VMID" --scsi0 "$STORAGE:0,import-from=$IMAGE_FILE,discard=on"
 qm disk resize "$VMID" scsi0 "${DISK}G"
-qm set "$VMID" --ide2 "$STORAGE:cloudinit" --boot order=scsi0 --onboot 1 \
+qm set "$VMID" --ide2 "$STORAGE:cloudinit" --boot order=scsi0 \
   --ciuser debian --sshkeys "$PVE_RUN/administrator.pub" \
   --ipconfig0 "ip=$IP_CIDR,gw=$GATEWAY" --nameserver "$DNS"
 qm cloudinit dump "$VMID" network
@@ -304,6 +304,25 @@ ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" '
 ```
 
 Require the selected guest IPv4, expected default route and DNS, successful verified HTTPS egress, sudo access, and sufficient guest disk/RAM. Inspect failure at the owning router/host/guest boundary; do not replace the routed LAN with NAT or open public ports merely to pass this check. Local access to the hypervisor is not this guest test.
+
+Keep automatic startup disabled while preparing or diagnosing the guest. After the checks above succeed, enable it for the prepared VM from the workstation, checking the retained native identity first:
+
+```bash
+set -euo pipefail
+REQUESTED_VMID=$(yq -er '.vms[strenv(VM_ID)].observed.vmid' "$VALUES")
+[[ "$REQUESTED_VMID" =~ ^[0-9]+$ ]]
+EXPECTED_UUID=$(yq -er '.vms[strenv(VM_ID)].observed.smbiosUUID' "$VALUES")
+printf -v NODE_Q '%q' "$PVE_NODE"
+LIVE=$(ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "pvesh get /nodes/$NODE_Q/qemu/$REQUESTED_VMID/config --output-format json")
+jq -e --arg uuid "$EXPECTED_UUID" '.smbios1 |
+  capture("(?:^|,)uuid=(?<uuid>[0-9A-Fa-f-]+)(?:,|$)").uuid == $uuid' <<< "$LIVE"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "qm set '$REQUESTED_VMID' --onboot 1"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "pvesh get /nodes/$NODE_Q/qemu/$REQUESTED_VMID/config --output-format json" |
+  jq -e --arg uuid "$EXPECTED_UUID" '.onboot == 1 and
+    (.smbios1 | capture("(?:^|,)uuid=(?<uuid>[0-9A-Fa-f-]+)(?:,|$)").uuid == $uuid)'
+```
 
 After the actual guest address agrees with the selected address, record that observation and the API endpoint which the next procedure will establish:
 
