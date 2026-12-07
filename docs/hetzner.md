@@ -283,4 +283,3 @@ cd "$WORK_DIR"
 ```
 
 The deleted cluster and its deployments are removed from `installation.yaml`. Other infrastructure and stored backups remain unchanged.
-
