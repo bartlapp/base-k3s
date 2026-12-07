@@ -15,15 +15,10 @@ function blockContaining(fragment) {
   assert.ok(block, `Missing recipe command: ${fragment}`);
   return block;
 }
-function remoteBody(block, delimiter) {
-  const body = block.match(new RegExp(`<<'${delimiter}'\\n([\\s\\S]*?)^${delimiter}$`, 'm'));
-  assert.ok(body, `Missing ${delimiter} shell body`);
-  return body[1];
-}
 const definition = blockContaining('IMAGE_SELECTION=');
 const recording = blockContaining('export OBSERVED');
-const creation = remoteBody(blockContaining('qm create "$VMID"'), 'PVE');
-const importing = remoteBody(blockContaining('import-from='), 'PVE');
+const creation = blockContaining('qm create ');
+const importing = blockContaining('import-from=');
 const policy = blockContaining('ALLOWED_IPV4_CIDRS=$(yq');
 const disposal = blockContaining('as $retired');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'proxmox-recipe-'));
@@ -75,9 +70,9 @@ try {
   fs.writeFileSync(values, JSON.stringify(initial));
   stub('curl', 'printf "%s\\n" "$IMAGE_METADATA"');
   stub('direnv', 'test "$1" = allow');
-  stub('ssh', 'printf "%s\\n" "$LIVE_JSON"');
+  stub('ssh', 'while test "$#" -gt 0; do case "$1" in -F|-S|-o) shift 2;; *) shift; break;; esac; done\nexec bash -c "$*"');
   stub('pvesh', 'printf "%s\\n" "$LIVE_JSON"');
-  fs.writeFileSync(path.join(bin, 'qm'), `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(process.env.COMMAND_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'qm'), `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(process.env.COMMAND_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\nif (process.argv[2] === 'create') process.exit(Number(process.env.CREATE_STATUS || 0));\n`, { mode: 0o755 });
   stub('sha512sum', 'cat > "$COMMAND_LOG.checksum"; exit "${CHECKSUM_STATUS:-0}"');
 
   let result = execute(definition);
@@ -108,14 +103,24 @@ try {
   env.PVE_RUN = path.join(temporary, 'host staging');
   env.CLUSTER_WORK_DIR = path.join(installation, 'clusters/cluster-1/base');
   env.REQUESTED_VMID = '100';
+  Object.assign(env, {PVE_NODE:'pve-example', VM_NAME:'example-cluster-1',
+    CORES:'4', MEMORY:'10240', DISK:'200', STORAGE:'local-zfs', BRIDGE:'vmbr0',
+    IP_CIDR:'10.10.10.10/24', GATEWAY:'10.10.10.1', DNS:'192.168.178.1'});
   fs.mkdirSync(env.PVE_RUN);
-  result = execute(creation, [env.PVE_RUN, 'pve-example', '100', 'example-cluster-1', '4', '10240', 'vmbr0']);
+  result = execute(creation);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(commands(), [['create', '100', '--name', 'example-cluster-1', '--ostype', 'l26',
     '--cpu', 'host', '--cores', '4', '--memory', '10240', '--balloon', '0', '--net0',
     'virtio,bridge=vmbr0', '--scsihw', 'virtio-scsi-pci', '--serial0', 'socket', '--vga', 'serial0', '--onboot', '0']]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(env.PVE_RUN, 'created.json'), 'utf8')),
     JSON.parse(env.LIVE_JSON));
+  const createdResult = fs.readFileSync(path.join(env.PVE_RUN, 'created.json'), 'utf8');
+  env.CREATE_STATUS = '1';
+  result = execute(creation);
+  assert.notEqual(result.status, 0);
+  assert.equal(fs.readFileSync(path.join(env.PVE_RUN, 'created.json'), 'utf8'), createdResult,
+    'A refused native create must not replace the retained creation result');
+  env.CREATE_STATUS = '0';
   result = execute(recording);
   assert.equal(result.status, 0, result.stderr);
   record = readRecord();
@@ -124,39 +129,63 @@ try {
 
   fs.unlinkSync(env.COMMAND_LOG);
   const config = record.vms['vm-1'].configuration;
-  const args = [env.PVE_RUN, '100', '200', 'local-zfs', '10.10.10.10/24', '10.10.10.1',
-    '192.168.178.1', config.image, config.imageSHA512];
-  result = execute(importing, args);
+  env.IMAGE_SHA512 = config.imageSHA512;
+  env.IMAGE_FILE = `/var/lib/vz/template/iso/bartl-base/${path.basename(config.image)}`;
+  result = execute(importing);
   assert.equal(result.status, 0, result.stderr);
-  const imageFile = `/var/lib/vz/template/iso/bartl-base/${path.basename(config.image)}`;
+  const imageFile = env.IMAGE_FILE;
   assert.equal(fs.readFileSync(`${env.COMMAND_LOG}.checksum`, 'utf8'), `${digest.toString('hex')}  ${imageFile}\n`);
   assert.deepEqual(commands(), [
     ['set', '100', '--scsi0', `local-zfs:0,import-from=${imageFile},discard=on`],
     ['disk', 'resize', '100', 'scsi0', '200G'],
     ['set', '100', '--ide2', 'local-zfs:cloudinit', '--boot', 'order=scsi0', '--ciuser', 'debian',
       '--sshkeys', `${env.PVE_RUN}/administrator.pub`, '--ipconfig0', 'ip=10.10.10.10/24,gw=10.10.10.1', '--nameserver', '192.168.178.1'],
-    ['cloudinit', 'dump', '100', 'network'], ['config', '100'], ['start', '100'],
+    ['cloudinit', 'dump', '100', 'network'], ['config', '100'],
   ]);
   fs.unlinkSync(env.COMMAND_LOG);
+  result = execute(blockContaining('qm start '));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(commands(), [['start', '100']]);
+  fs.unlinkSync(env.COMMAND_LOG);
   env.CHECKSUM_STATUS = '1';
-  result = execute(importing, args);
+  result = execute(importing);
   assert.notEqual(result.status, 0, 'A failed image checksum must stop disk import');
   assert.equal(fs.existsSync(env.COMMAND_LOG), false);
 
   // The host commands are still stubbed: exercise the documented onboot update
   // and native readback, not a test-owned management implementation.
-  stub('ssh', 'while test "$#" -gt 0; do case "$1" in -F|-S|-o) shift 2;; *) shift; break;; esac; done\nexec sh -c "$*"');
   result = execute(blockContaining('--onboot 1'));
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(commands(), [['set', '100', '--onboot', '1'], ['config', '100']]);
 
   // Render the actual guest table with the record-derived CIDRs, without writing
   // /etc or running nft/systemd. The own-table hook and verdicts are the behavior.
-  const template = policy.match(/cat > \/etc\/bartl-base-lan.nft <<EOF\n([\s\S]*?)^EOF$/m);
+  const template = policy.match(/<<EOF\n([\s\S]*?)^EOF$/m);
   assert.ok(template);
-  result = execute(`${policy.slice(0, policy.indexOf('printf -v POLICY_ARGS'))}UPLINK=ens18\ncat <<EOF\n${template[1]}EOF\n`);
+  result = execute(`${policy.slice(0, policy.indexOf('UPLINK='))}UPLINK=ens18\ncat <<EOF\n${template[1]}EOF\n`);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, `add table inet bartl_base\nflush table inet bartl_base\ntable inet bartl_base {\n  counter denied_uplink {}\n  chain ingress {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname "ens18" ct state established,related accept\n    iifname "ens18" ip saddr {192.168.178.0/24,10.10.10.0/24} accept\n    iifname "ens18" counter name denied_uplink drop\n  }\n}\n`);
+
+  // Human inspection sees the actual identity; sudo/HTTPS failures stay visible
+  // at their native command boundaries rather than being hidden by later output.
+  stub('cat', 'if [ "$1" = /etc/os-release ]; then printf "PRETTY_NAME=%s\\n" "${OS_NAME:-Debian 13}"; else exec /bin/cat "$@"; fi');
+  stub('uname', 'printf "x86_64\\n"');
+  stub('sudo', 'test "$*" = "-n id -u"; test "${SUDO_STATUS:-0}" = 0; printf "0\\n"');
+  const identity = blockContaining('cat /etc/os-release; uname -m');
+  result = execute(identity);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Debian 13\nx86_64\n0\n/);
+  env.OS_NAME = 'Different Linux';
+  result = execute(identity);
+  assert.match(result.stdout, /Different Linux/);
+  env.SUDO_STATUS = '1';
+  assert.notEqual(execute(identity).status, 0, 'Failed sudo must reach the operator');
+  stub('getent', 'printf "192.0.2.1 deb.debian.org\\n"');
+  stub('curl', 'printf "HTTP/2 200\\n"; exit "${CURL_STATUS:-0}"');
+  const egress = blockContaining("'getent ahostsv4 deb.debian.org'");
+  assert.equal(execute(egress).status, 0);
+  env.CURL_STATUS = '22';
+  assert.notEqual(execute(egress).status, 0, 'Failed HTTPS must not be masked by a later command');
 
   record.vms['vm-2'] = { ownership: 'external' };
   record.clusters['cluster-2'] = { ownership: 'external' };

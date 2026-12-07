@@ -115,18 +115,10 @@ Validate the record with the matching [installation schema and validator](https:
 
 ## Prepare the host operation
 
-Read the selected settings on the workstation. Only the chosen public key is staged in a private VM-specific directory on Proxmox; no host JSON parser or extra host package is required. The same setup block can be used after a host restart for a retained VM, but creation below must never be replayed over one.
+At the next prompt, read the selected VM settings:
 
 ```bash
 REQUESTED_VMID=$(yq -er '.vms[strenv(VM_ID)].configuration.vmid' "$VALUES")
-export PVE_RUN="/run/bartl-base-$REQUESTED_VMID"
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" "install -d -m 0700 '$PVE_RUN'"
-ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "umask 077; cat > '$PVE_RUN/administrator.pub'" < "$SSH_PUBLIC_KEY_FILE"
-```
-
-Inspect capacity, address ownership and routing with native tools. Allow physical headroom for the host, concurrent workloads and capture/restore, beyond the requested VM RAM/disk:
-
-```bash
 VM_NAME=$(yq -er '.vms[strenv(VM_ID)].configuration.name' "$VALUES")
 CORES=$(yq -er '.vms[strenv(VM_ID)].configuration.cores' "$VALUES")
 MEMORY=$(yq -er '.vms[strenv(VM_ID)].configuration.memoryMiB' "$VALUES")
@@ -136,94 +128,98 @@ BRIDGE=$(yq -er '.vms[strenv(VM_ID)].configuration.bridge' "$VALUES")
 IP_CIDR=$(yq -er '.vms[strenv(VM_ID)].configuration.ipv4CIDR' "$VALUES")
 GATEWAY=$(yq -er '.vms[strenv(VM_ID)].configuration.gatewayIPv4' "$VALUES")
 DNS=$(yq -er '.vms[strenv(VM_ID)].configuration.dnsServer' "$VALUES")
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" \
-  "pvesh get /nodes/$PVE_NODE/status; pvesm status --storage '$STORAGE'; pvesh get /cluster/resources --type vm"
-printf -v CHECK_ARGS '%q ' "$BRIDGE" "$IP_CIDR" "$DNS"
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" "bash -s -- $CHECK_ARGS" <<'PVE'
-BRIDGE=$1
-IP_CIDR=$2
-DNS=$3
-free -h
-ip -d link show dev "$BRIDGE"
-cat "/sys/class/net/$BRIDGE/carrier"
-bridge link show master "$BRIDGE"
-ip -br address
-ip -4 route
-ip -6 route
-sysctl net.ipv4.ip_forward
-ip -4 route get "${IP_CIDR%/*}"
-ip -4 route get "$DNS"
-ip -4 route get 1.1.1.1
-ip -4 neigh show dev "$BRIDGE"
-grep -HE '^(name|hostname|net[0-9]+|ipconfig[0-9]+):' /etc/pve/qemu-server/*.conf /etc/pve/lxc/*.conf
-cat /etc/network/interfaces
-find /etc/network/interfaces.d -maxdepth 1 -type f -exec cat {} \;
-nft list ruleset
-iptables-save
-ip6tables-save
-find /etc/pve/firewall -maxdepth 1 -type f -exec sh -c 'echo "$1"; cat "$1"' sh {} \;
-PVE
-HOST=$(yq -er '.vms[strenv(VM_ID)].configuration.ipv4CIDR | split("/") | .[0]' "$VALUES")
-case "$(uname -s)" in
-  Darwin) route -n get "$HOST" ;;
-  Linux) ip -4 route get "$HOST" ;;
-  *) echo "Inspect the native workstation route before continuing" >&2; exit 1 ;;
-esac
+HOST=${IP_CIDR%/*}
+export PVE_RUN="/run/bartl-base-$REQUESTED_VMID"
 ```
 
-Check physical RAM/storage headroom, the bridge, routes and forwarding (`net.ipv4.ip_forward = 1`). Thin provisioning is not physical capacity. Check the guest address against the segment's static/DHCP inventory. For an empty isolated bridge, inspect its ports, guest configurations and host addresses; a failed ping alone does not establish that an address is free.
+### Capacity and VMID
 
-Inspect the effective firewall rules before exposing K3s. Apply the agreed guest-local policy if needed. Guest source filtering cannot distinguish an upstream request whose source has been rewritten into an admitted LAN address.
+```bash
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "hostname -s; nproc; free -h; pvesm status --storage '$STORAGE'"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" 'pvesh get /cluster/resources --type vm'
+```
+
+Require the selected node, active storage and an unused VMID. Leave physical RAM and disk headroom for Proxmox, other guests and capture/restore. Thin provisioning does not supply physical capacity.
+
+### Guest address
+
+```bash
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "ip -br address; bridge link show master '$BRIDGE'; ip -4 neigh show dev '$BRIDGE'"
+```
+
+Check the chosen address against the segment's static/DHCP inventory. For an empty isolated bridge, confirm there are no attached guests or host addresses using it. If other guests are attached, inspect their network configuration through `qm config <VMID>` or `pct config <CTID>`. An empty neighbor cache or failed ping alone does not establish that the address is free.
+
+### Routes
+
+```bash
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "ip -4 route; sysctl net.ipv4.ip_forward; ip -4 route get '$HOST'; ip -4 route get '$DNS'; ip -4 route get 1.1.1.1"
+```
+
+The guest address must route through the selected bridge, with IPv4 forwarding enabled (`1`) and working upstream routes to DNS and the Internet.
+
+On the workstation, inspect the route to the guest: `route -n get "$HOST"` on macOS, or `ip -4 route get "$HOST"` on Linux. It must use the intended router or hypervisor, not an unrelated VPN.
+
+### Admission policy
+
+```bash
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  'nft list ruleset; iptables-save; ip6tables-save'
+```
+
+Compare the effective rules with the selected administration/client networks, including IPv6. If upstream rules do not enforce that boundary, apply the agreed guest-local policy below before K3s. Do not change host/router rules as part of this recipe.
+
+### Stage the administrator public key
+
+```bash
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "install -d -m 0700 '$PVE_RUN'"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "umask 077; cat > '$PVE_RUN/administrator.pub'" < "$SSH_PUBLIC_KEY_FILE"
+```
+
+Only the selected public key is copied. `/run` is temporary: after a host restart, repeat this staging step if preparation is incomplete, not VM creation or disk import.
 
 ## Download and verify the guest image
 
-Retain the dated image on Proxmox in a cache distinct from VM disks. An interrupted download does not become an importable image:
+Download the selected dated image to a separate cache on Proxmox:
 
 ```bash
 IMAGE=$(yq -er '.vms[strenv(VM_ID)].configuration.image' "$VALUES")
 IMAGE_SHA512=$(yq -er '.vms[strenv(VM_ID)].configuration.imageSHA512' "$VALUES")
-printf -v IMAGE_ARGS '%q ' "$IMAGE" "$IMAGE_SHA512"
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" "bash -se -- $IMAGE_ARGS" <<'PVE'
-set -euo pipefail
-IMAGE=$1
-IMAGE_SHA512=$2
-CACHE=/var/lib/vz/template/iso/bartl-base
-install -d -m 0700 "$CACHE"
-IMAGE_FILE="$CACHE/${IMAGE##*/}"
-if test ! -f "$IMAGE_FILE"; then
-  curl --fail --location --proto '=https' --tlsv1.2 "$IMAGE" -o "$IMAGE_FILE.part"
-  printf '%s  %s\n' "$IMAGE_SHA512" "$IMAGE_FILE.part" | sha512sum -c - >&2
-  mv "$IMAGE_FILE.part" "$IMAGE_FILE"
-fi
-printf '%s  %s\n' "$IMAGE_SHA512" "$IMAGE_FILE" | sha512sum -c - >&2
-qemu-img info "$IMAGE_FILE"
-PVE
+IMAGE_FILE="/var/lib/vz/template/iso/bartl-base/${IMAGE##*/}"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" 'install -d -m 0700 /var/lib/vz/template/iso/bartl-base'
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "curl --fail --location --proto '=https' --tlsv1.2 '$IMAGE' -o '$IMAGE_FILE.part'"
+printf '%s  %s\n' "$IMAGE_SHA512" "$IMAGE_FILE.part" |
+  ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" 'sha512sum -c -'
+```
+
+Require checksum `OK`. Only then move the completed download into the cache:
+
+```bash
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "mv '$IMAGE_FILE.part' '$IMAGE_FILE'"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "qemu-img info '$IMAGE_FILE'"
 ```
 
 Check that `qemu-img info` reports qcow2, no backing file and a virtual size no larger than the selected VM disk. Do not import an image with an unexpected checksum, format or backing-file dependency.
 
 ## Create and record the VM
 
-Create the empty VM without starting it. Confirm the selected VMID is free in the native resource list; `qm create` also refuses an occupied ID:
+Create the empty VM without starting it. Recheck that the selected VMID is free; `qm create` also refuses an occupied ID:
 
 ```bash
 ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" 'pvesh get /cluster/resources --type vm'
-printf -v CREATE_ARGS '%q ' "$PVE_RUN" "$PVE_NODE" "$REQUESTED_VMID" "$VM_NAME" "$CORES" "$MEMORY" "$BRIDGE"
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" "bash -se -- $CREATE_ARGS" <<'PVE'
-set -euo pipefail
-PVE_RUN=$1
-NODE=$2
-VMID=$3
-VM_NAME=$4
-CORES=$5
-MEMORY=$6
-BRIDGE=$7
-# qm create itself also refuses an occupied VMID.
-qm create "$VMID" --name "$VM_NAME" --ostype l26 --cpu host --cores "$CORES" \
-  --memory "$MEMORY" --balloon 0 --net0 "virtio,bridge=$BRIDGE" \
-  --scsihw virtio-scsi-pci --serial0 socket --vga serial0 --onboot 0
-pvesh get "/nodes/$NODE/qemu/$VMID/config" --output-format json > "$PVE_RUN/created.json"
-PVE
+```
+
+Then create it and save the native result:
+
+```bash
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "qm create '$REQUESTED_VMID' --name '$VM_NAME' --ostype l26 --cpu host --cores '$CORES' \
+    --memory '$MEMORY' --balloon 0 --net0 'virtio,bridge=$BRIDGE' \
+    --scsihw virtio-scsi-pci --serial0 socket --vga serial0 --onboot 0 &&
+   pvesh get '/nodes/$PVE_NODE/qemu/$REQUESTED_VMID/config' --output-format json > '$PVE_RUN/created.json'"
 ```
 
 Retain the returned identity before importing disks or starting the VM:
@@ -239,7 +235,7 @@ git -C "$BASE_REPO" rev-parse HEAD > "$CLUSTER_WORK_DIR/source-revision"
 
 If creation or recording is interrupted, inspect the native VM and the retained result before continuing. Never create a second VM to hide an uncertain first result. The selected VMID is not sufficient proof that a later VM occupying that ID is ours; retain and compare its UUID.
 
-After recording the created identity, reload the required inputs in a separate SSH operation and verify the live UUID and cached image before disk import/first boot:
+Before disk import, compare the live configuration with the retained identity:
 
 ```bash
 EXPECTED_UUID=$(yq -er '.vms[strenv(VM_ID)].observed.smbiosUUID' "$VALUES")
@@ -248,33 +244,25 @@ ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" \
 printf 'Retained UUID: %s\n' "$EXPECTED_UUID"
 ```
 
-Compare the native UUID with the retained UUID; stop on mismatch or a failed query. With concurrent provider edits excluded, import and configure the disk:
+Compare the native UUID with the retained UUID; stop on mismatch or a failed query. With concurrent provider edits excluded, verify the cached image again and import the disk:
 
 ```bash
-printf -v IMPORT_ARGS '%q ' "$PVE_RUN" "$REQUESTED_VMID" "$DISK" "$STORAGE" "$IP_CIDR" "$GATEWAY" "$DNS" "$IMAGE" "$IMAGE_SHA512"
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" "bash -se -- $IMPORT_ARGS" <<'PVE'
-set -euo pipefail
-PVE_RUN=$1
-VMID=$2
-DISK=$3
-STORAGE=$4
-IP_CIDR=$5
-GATEWAY=$6
-DNS=$7
-IMAGE=$8
-IMAGE_SHA512=$9
-IMAGE_FILE="/var/lib/vz/template/iso/bartl-base/${IMAGE##*/}"
-# No concurrent provider edits between the UUID check and this operation.
-printf '%s  %s\n' "$IMAGE_SHA512" "$IMAGE_FILE" | sha512sum -c -
-qm set "$VMID" --scsi0 "$STORAGE:0,import-from=$IMAGE_FILE,discard=on"
-qm disk resize "$VMID" scsi0 "${DISK}G"
-qm set "$VMID" --ide2 "$STORAGE:cloudinit" --boot order=scsi0 \
-  --ciuser debian --sshkeys "$PVE_RUN/administrator.pub" \
-  --ipconfig0 "ip=$IP_CIDR,gw=$GATEWAY" --nameserver "$DNS"
-qm cloudinit dump "$VMID" network
-qm config "$VMID"
-qm start "$VMID"
-PVE
+printf '%s  %s\n' "$IMAGE_SHA512" "$IMAGE_FILE" |
+  ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" 'sha512sum -c -'
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "qm set '$REQUESTED_VMID' --scsi0 '$STORAGE:0,import-from=$IMAGE_FILE,discard=on'"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "qm disk resize '$REQUESTED_VMID' scsi0 '${DISK}G'"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" \
+  "qm set '$REQUESTED_VMID' --ide2 '$STORAGE:cloudinit' --boot order=scsi0 \
+    --ciuser debian --sshkeys '$PVE_RUN/administrator.pub' \
+    --ipconfig0 'ip=$IP_CIDR,gw=$GATEWAY' --nameserver '$DNS'"
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "qm cloudinit dump '$REQUESTED_VMID' network; qm config '$REQUESTED_VMID'"
+```
+
+Check the disk, boot order, administrator and network settings, then start the VM:
+
+```bash
+ssh -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST" "qm start '$REQUESTED_VMID'"
 ```
 
 `ciuser=debian` uses the image's administrator with passwordless sudo; no guest password is set and no private SSH key enters Cloud-Init. Default native Cloud-Init package upgrades are left enabled, so first boot requires working guest DNS/egress. If an import, disk resize or configuration step fails, inspect the stopped VM's disks/configuration before resuming the missing step. Do not repeat imports blindly or destroy an unrelated volume. `qm terminal <VMID>` and the Proxmox console are the initial diagnostic paths if the guest cannot be reached.
@@ -323,49 +311,64 @@ ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node
 
 An empty `errors` list with only the Proxmox-generated deprecated string `user` warning is not a failed guest installation; continue with the checks below on the same VM/disks. Other errors or incomplete modules require diagnosis at their owner before proceeding. Never reinitialize Cloud-Init or replace the VM merely to clear a warning.
 
+### Guest identity and administrator access
+
 ```bash
-printf -v GUEST_CHECK_ARGS '%q ' "$DNS"
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" "bash -s -- $GUEST_CHECK_ARGS" <<'GUEST'
-. /etc/os-release
-test "$ID" = debian && test "$VERSION_ID" = 13
-test "$(uname -m)" = x86_64
-sudo -n true
-ip -br -4 address
-ip -4 route
-ip -6 address
-ip -4 route get "$1"
-ip -4 route get 1.1.1.1
-cat /etc/resolv.conf
-resolvectl status
-getent ahostsv4 deb.debian.org
-curl --fail --silent --show-error --head --connect-timeout 10 --max-time 30 https://get.k3s.io
-df -h /
-free -h
-GUEST
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'cat /etc/os-release; uname -m; sudo -n id -u'
 ```
 
-Require the selected guest IPv4, expected default route and DNS, successful verified HTTPS egress, sudo access, and sufficient guest disk/RAM. Inspect failure at the owning router/host/guest boundary; do not replace the routed LAN with NAT or open public ports merely to pass this check. Local access to the hypervisor is not this guest test.
+Require Debian 13, `x86_64` and UID `0` from sudo. A failed sudo command blocks K3s installation.
+
+### Guest network and egress
+
+```bash
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  "ip -br -4 address; ip -4 route; ip -4 route get '$DNS'; resolvectl status"
+```
+
+Compare the guest address, default gateway and DNS server with the selected values. Then check actual resolution and verified HTTPS:
+
+```bash
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'getent ahostsv4 deb.debian.org'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'curl --fail --silent --show-error --head --connect-timeout 10 --max-time 30 https://get.k3s.io'
+```
+
+Require resolved addresses and a successful HTTPS response. Diagnose failure at the guest/router boundary; host connectivity alone does not establish guest egress.
+
+### Guest capacity
+
+```bash
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'df -h /; free -h'
+```
+
+Check that the root filesystem has grown to the selected disk and that RAM/disk headroom is sufficient for the workload.
 
 ### Enforce the selected LAN-only guest policy
 
-Use this only for the selected routed IPv4 LAN-only profile when existing enforcement is insufficient. `configuration.allowedIPv4CIDRs` in the validated installation record owns the approved administration and service-client sources; absence stops this block, not a fallback to broad admission. The example selections are the existing LAN and guest subnet, not arbitrary defaults for another installation. This adds only a guest-owned nftables table. Filtering on the actual uplink in prerouting after conntrack but before DNAT also covers ServiceLB/NodePort traffic which can bypass INPUT. Pod interfaces, forwarding, output and K3s-owned rules remain untouched. Unsolicited IPv6 is denied; this profile does not publish IPv6 services. Established/related replies preserve guest DNS/HTTPS egress.
+For a new guest requiring LAN-only admission, install the table below using the approved `configuration.allowedIPv4CIDRs`. It filters incoming uplink traffic before DNAT, so the boundary also covers K3s ServiceLB/NodePort traffic. Pod interfaces and K3s-owned rules remain untouched. Unsolicited IPv6 is denied; established replies allow DNS/HTTPS egress.
+
+For an existing policy, use [Check and maintain guest admission](#check-and-maintain-guest-admission) instead of repeating installation.
+
+```bash
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'sudo -n apt-get update && sudo -n apt-get install -y --no-install-recommends nftables jq'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'systemctl show nftables.service --property=UnitFileState,ActiveState'
+```
+
+Require `UnitFileState=disabled` and `ActiveState=inactive`. If not, inspect its rule ownership before proceeding; do not globally flush or blindly disable it.
+
+Create the guest-owned table:
 
 ```bash
 ALLOWED_IPV4_CIDRS=$(yq -o=json '.vms[strenv(VM_ID)].configuration.allowedIPv4CIDRs' "$VALUES" |
   jq -er 'select(type == "array" and length > 0) | join(",")')
-printf -v POLICY_ARGS '%q ' "$ALLOWED_IPV4_CIDRS"
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
-  "sudo -n bash -se -- $POLICY_ARGS" <<'GUEST'
-set -euo pipefail
-ALLOWED_IPV4_CIDRS=$1
-apt-get update
-apt-get install -y --no-install-recommends nftables jq
-test "$(systemctl is-enabled nftables.service)" = disabled
-test "$(systemctl is-active nftables.service)" = inactive
-UPLINK=$(ip -j -4 route get 1.1.1.1 | jq -er '.[0].dev')
-test ! -e /etc/bartl-base-lan.nft
-test ! -e /etc/systemd/system/bartl-base-lan.service
-cat > /etc/bartl-base-lan.nft <<EOF
+UPLINK=$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  "ip -j -4 route get 1.1.1.1 | jq -er '.[0].dev'")
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'sudo -n tee /etc/bartl-base-lan.nft >/dev/null' <<EOF
 add table inet bartl_base
 flush table inet bartl_base
 table inet bartl_base {
@@ -378,8 +381,15 @@ table inet bartl_base {
   }
 }
 EOF
-nft --check --file /etc/bartl-base-lan.nft
-cat > /etc/systemd/system/bartl-base-lan.service <<'UNIT'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'sudo -n nft --check --file /etc/bartl-base-lan.nft'
+```
+
+After successful syntax validation, install and start its service:
+
+```bash
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'sudo -n tee /etc/systemd/system/bartl-base-lan.service >/dev/null' <<'UNIT'
 [Unit]
 Description=Guest LAN-only ingress admission
 Wants=network-pre.target
@@ -395,16 +405,17 @@ ExecReload=/usr/sbin/nft --file /etc/bartl-base-lan.nft
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl daemon-reload
-systemctl enable --now bartl-base-lan.service
-systemctl is-active bartl-base-lan.service
-nft list table inet bartl_base
-GUEST
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
-  'sudo -n nft list table inet bartl_base; curl --fail --silent --show-error --head --connect-timeout 10 --max-time 30 https://get.k3s.io'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'sudo -n systemctl daemon-reload && sudo -n systemctl enable --now bartl-base-lan.service'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'systemctl is-active bartl-base-lan.service; sudo -n nft list table inet bartl_base'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'curl --fail --silent --show-error --head --connect-timeout 10 --max-time 30 https://get.k3s.io'
 ```
 
-Require the distribution `nftables.service` to remain disabled/inactive; if it is enabled or active, inspect its rule ownership before proceeding, not a global flush or blind disable. The own-table service loads before K3s/network startup and atomically replaces only its table on reload. For unchanged retained configuration, validate with `sudo nft --check --file /etc/bartl-base-lan.nft`, then reload using `sudo systemctl reload bartl-base-lan`; reconnect and repeat allowed/denied checks. Reload resets the counter. Admission/uplink changes require an explicit access decision and an update to the authoritative installation configuration, followed by regeneration of the effective guest file; do not make that file a competing desired inventory. Stopping the oneshot service does not delete its rules. Removing this boundary requires a separate access decision. Recheck both services and the table after guest reboot.
+Require an active service, the selected uplink/CIDRs in the live table and working SSH/HTTPS egress. The table loads before network startup and K3s. It replaces only its own rules, not the global ruleset.
+
+### Enable automatic startup and continue
 
 Keep automatic startup disabled while preparing or diagnosing the guest. After guest access, egress and the selected guest policy above succeed, enable it for the prepared VM from the workstation, checking the retained native identity first. K3s follows afterward:
 
@@ -439,10 +450,21 @@ After K3s exposes services, verify SSH/API access from an approved administratio
 
 ```bash
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
-  'systemctl is-enabled nftables.service; systemctl is-active nftables.service; systemctl is-enabled bartl-base-lan.service; systemctl is-active bartl-base-lan.service; sudo -n nft list table inet bartl_base; ip -6 address; ip -6 route'
+  'systemctl show nftables.service bartl-base-lan.service --property=Id,UnitFileState,ActiveState'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'sudo -n nft list table inet bartl_base; ip -6 address; ip -6 route'
 ```
 
 For the guest-owned policy, require `nftables.service` disabled/inactive and `bartl-base-lan.service` enabled/active, with the selected uplink/CIDRs in the live table. Repeat after a planned guest reboot; do not reboot as part of routine inspection. The `denied_uplink` counter includes all dropped uplink traffic, not just a particular test. These rules deny new IPv6 uplink traffic, including DNAT services, but cannot distinguish WAN traffic whose source an upstream NAT rewrites to an admitted LAN address.
+
+To reload unchanged configuration, run these commands through the retained guest SSH account:
+
+```bash
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+  'sudo -n nft --check --file /etc/bartl-base-lan.nft && sudo -n systemctl reload bartl-base-lan'
+```
+
+Reload replaces only this table and resets its counter. Stopping the oneshot service does not remove its rules. A change to admitted networks requires an access decision, updating `configuration.allowedIPv4CIDRs` and regenerating the table from that record; do not maintain a second desired policy in the guest file.
 
 ## Resume and inspect the machine
 
