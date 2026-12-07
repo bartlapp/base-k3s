@@ -1,6 +1,6 @@
 # K3s base
 
-An example base for Bartlized services: one or more independent single-node K3s clusters at Hetzner, each running on a Debian 13 amd64 VM with Traefik, node-local storage, NetworkPolicy and cert-manager. Each pass through this recipe adds one cluster to the installation.
+An example base for Bartlized services: independent single-node K3s clusters on Hetzner or Proxmox, each running on a Debian 13 amd64 VM with Traefik, node-local storage, NetworkPolicy and cert-manager. Each pass through this recipe adds one cluster to the installation.
 
 This repository contains the maintained public recipe and context tools. Keep actual installation records, protected inputs, internal operating decisions and raw qualification output outside the product repository. Historical private repositories remain archives, not parallel maintained versions.
 
@@ -14,7 +14,7 @@ For changes to this recipe or its context tools, start at [repository instructio
 
 ## Prerequisites
 
-Use workstation Bash with the [common operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation) and [direnv hooked into Bash](https://direnv.net/docs/hook.html). Creating or administering Hetzner machines additionally requires the [Hetzner tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#hetzner-operations); using supplied cluster access does not.
+Use workstation Bash with the [common operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation) and [direnv hooked into Bash](https://direnv.net/docs/hook.html). Use the selected provider procedure for its additional tools, administrative access, networking and VM prerequisites. Using retained cluster access requires neither provider CLI nor provider credentials. This base supplies node-local persistence, not HA, replicated storage or a host/provider-loss guarantee; application packages own backups and reconstruction.
 
 ## Get the Base recipe
 
@@ -30,7 +30,7 @@ export BASE_REPO="$PWD"
 
 ## Select the installation for the new cluster
 
-Choose one starting condition. Both paths continue at [Register the Hetzner project](#register-the-hetzner-project).
+Choose one starting condition. Both paths continue at [Choose the provider](#choose-the-provider).
 
 ### Use an existing installation
 
@@ -72,287 +72,52 @@ cat .envrc
 direnv allow
 ```
 
+## Choose the provider
+
+Follow one complete provider procedure to establish a new VM and retained SSH access, then continue with the [common K3s procedure](docs/k3s.md#install-k3s):
+
+- [Hetzner](docs/hetzner.md): register the project, record and create a VM with a dedicated firewall, verify its access policy and prepare root SSH.
+- [Proxmox](docs/proxmox.md): register the selected host, prepare the Debian VM and routed IPv4 access, verify capacity/persistence and retain its administrator SSH access.
+
+Each provider hands over the same recorded self-managed single-node cluster, observed IPv4 API endpoint and native-identity-bound SSH trust. Enter `$WORK_DIR/clusters/$CLUSTER_ID` (not `base/`) before common installation. The shared procedure uses no provider-derived environment fields or credentials. Provider network exposure remains provider-specific; cert-manager installation does not select an issuer or require public inbound ports.
+
+The procedures document the stated profiles; their presence does not establish live qualification on every provider or network. Follow the selected provider's prerequisites and limits. Do not mix provider creation or removal commands.
+
 ## Register the Hetzner project
 
-Inspect the recorded providers:
-
-```bash
-yq '.providers // {}' "$VALUES"
-```
-
-If the intended project is already recorded, keep its entry name for the cluster configuration below and skip the registration block.
-
-Otherwise, choose an unused entry name and the Hetzner project:
-
-```bash
-export PROVIDER_ENTRY=hetzner
-export HETZNER_PROJECT=acme
-
-yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
-  "type": "hetzner",
-  "scope": {"project": strenv(HETZNER_PROJECT)},
-  "credentials": {"environment": "HCLOUD_TOKEN"}
-}' "$VALUES"
-```
-
-`HETZNER_PROJECT` records the intended project; it does not select it. The token supplied when provisioning determines the actual project.
+Continue with [Register the Hetzner project](docs/hetzner.md#register-the-hetzner-project). For Proxmox, use its [provider procedure](docs/proxmox.md) instead.
 
 ## Define the new cluster
 
-Choose identifiers for the new cluster and VM, an existing provider entry, and the server location and size. For a second cluster, use `cluster-2` and `vm-2`.
-
-```bash
-export NEW_CLUSTER_ID=cluster-1
-export NEW_VM_ID=vm-1
-export CLUSTER_PROVIDER=hetzner
-export CLUSTER_LOCATION=hel1
-export CLUSTER_SERVER_TYPE=cpx32
-```
-
-Record the new VM and cluster:
-
-```bash
-yq -i '
-  .vms[strenv(NEW_VM_ID)] = {
-    "provider": strenv(CLUSTER_PROVIDER),
-    "ownership": "managed",
-    "configuration": {
-      "name": (strenv(INSTALLATION_ID) + "-" + strenv(NEW_CLUSTER_ID)),
-      "image": "debian-13",
-      "serverType": strenv(CLUSTER_SERVER_TYPE),
-      "location": strenv(CLUSTER_LOCATION)
-    }
-  } |
-  .clusters[strenv(NEW_CLUSTER_ID)] = {
-    "management": "self-managed",
-    "ownership": "managed",
-    "configuration": {"distribution": "k3s"},
-    "nodes": {(strenv(NEW_VM_ID)): {"role": "server"}},
-    "kubeconfig": {
-      "context": (strenv(CUSTOMER_ID) + "-" + strenv(INSTALLATION_ID) + "-" + strenv(NEW_CLUSTER_ID))
-    }
-  }
-' "$VALUES"
-```
-
-Add the cluster selector:
-
-```bash
-mkdir -p "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
-cat > "$WORK_DIR/clusters/$NEW_CLUSTER_ID/.envrc" <<'EOF'
-source_env ../../.envrc
-load_cluster "${PWD##*/}"
-EOF
-cat > "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base/.envrc" <<'EOF'
-source_env ../.envrc
-load_hetzner
-EOF
-direnv allow "$WORK_DIR/clusters/$NEW_CLUSTER_ID"
-direnv allow "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
-cd "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
-```
-
-Continue at the next prompt. The `base/` selector adds Hetzner machine context; cluster and application selectors load only Kubernetes access. Creation below is for unprovisioned entries; if resources already exist, use their recorded identities rather than repeating creation.
+Cluster definition is provider-specific: [Hetzner cluster and VM](docs/hetzner.md#define-the-new-cluster) or [Proxmox cluster and VM](docs/proxmox.md). Continue there through VM creation and access preparation; do not copy a provider's configuration into the other provider's workflow.
 
 ## Create the VM with Hetzner
 
-Supply the token for the selected provider's project:
-
-```bash
-export HCLOUD_TOKEN="CHANGE_TO_ACTUAL_TOKEN"
-```
-
-Select the SSH key to install on the VM and its matching local private key:
-
-```bash
-hcloud ssh-key list
-export SSH_KEY_NAME=acme-admin
-export SSH_IDENTITY_FILE="$HOME/.ssh/acme-admin"
-```
-
-Confirm that the fingerprints match:
-
-```bash
-hcloud ssh-key describe "$SSH_KEY_NAME"
-ssh-keygen -E md5 -lf "$SSH_IDENTITY_FILE"
-```
-
-Inspect the selected server size and location:
-
-```bash
-hcloud server-type describe "$SERVER_TYPE"
-hcloud location describe "$LOCATION"
-```
-
-Confirm the selected size/location and that `VM_NAME` is unused in this project.
-
-Create a dedicated firewall: SSH/API from your current public IPv4 only; HTTP/HTTPS public. Record its ID immediately:
-
-```bash
-ADMIN_IPV4=$(curl --ipv4 --fail --silent --show-error https://api.ipify.org)
-FIREWALL=$(hcloud firewall create --name "$VM_NAME" --output json |
-  jq -ce '(.firewall // .) | {id, name} | select(.id != null)')
-export FIREWALL
-yq -i '.clusters[strenv(CLUSTER_ID)].observed.firewalls.admin =
-  ((strenv(FIREWALL) | from_json) + {
-    "type": "hetzner", "provider": strenv(PROVIDER), "ownership": "managed"
-  })' "$VALUES"
-FIREWALL_ID=$(jq -er '.id' <<< "$FIREWALL")
-for port in 22 6443; do
-  hcloud firewall add-rule "$FIREWALL_ID" --direction in --protocol tcp --port "$port" --source-ips "$ADMIN_IPV4/32"
-done
-for port in 80 443; do
-  hcloud firewall add-rule "$FIREWALL_ID" --direction in --protocol tcp --port "$port" --source-ips 0.0.0.0/0,::/0
-done
-```
-
-Create the VM. Hetzner installs the selected administrator key for root login; the VM generates its own SSH host keys on first boot:
-
-```bash
-mkdir -p "$CLUSTER_WORK_DIR"
-OBSERVED=$(hcloud server create --name "$VM_NAME" --type "$SERVER_TYPE" --location "$LOCATION" \
-  --image debian-13 --ssh-key "$SSH_KEY_NAME" --firewall "$FIREWALL_ID" --output json |
-  jq -ce '.server | {
-    server: {id, name},
-    primaryIPv4: {id: .public_net.ipv4.id, address: .public_net.ipv4.ip, ownership: "managed"},
-    primaryIPv6: {id: .public_net.ipv6.id, network: .public_net.ipv6.ip, ownership: "managed"}
-  } | select(.server.id != null and .primaryIPv4.id != null and .primaryIPv6.id != null)')
-export OBSERVED
-yq -i '.vms[strenv(VM_ID)].observed = (strenv(OBSERVED) | from_json) |
-  .clusters[strenv(CLUSTER_ID)].observed.api.endpoint =
-    ("https://" + .vms[strenv(VM_ID)].observed.primaryIPv4.address + ":6443") |
-  .clusters[strenv(CLUSTER_ID)].observed.firewalls.admin.attachedVms = [strenv(VM_ID)]' "$VALUES"
-git -C "$BASE_REPO" rev-parse HEAD > "$CLUSTER_WORK_DIR/source-revision"
-yq '.vms[strenv(VM_ID)].observed' "$VALUES"
-```
-
-If creation succeeds but recording fails, retain the output and reconcile the record through the provider API. Do not create another VM.
+See [Create the VM with Hetzner](docs/hetzner.md#create-the-vm-with-hetzner).
 
 ## Prepare SSH access
 
-On the workstation, configure SSH with your administrator identity and a host-key file bound to this observed Hetzner server ID. An authorized replacement can reuse an address without inheriting the deleted VM's trust:
-
-```bash
-HOST=$(yq -er '.vms[strenv(VM_ID)].observed.primaryIPv4.address' "$VALUES")
-cat > "$CLUSTER_WORK_DIR/ssh.config" <<EOF
-Host $CLUSTER_ID-node1
-    HostName $HOST
-    User root
-    IdentityFile "$SSH_IDENTITY_FILE"
-    IdentitiesOnly yes
-    UserKnownHostsFile "$CLUSTER_WORK_DIR/known_hosts-$ID"
-    HostKeyAlgorithms ssh-ed25519
-    StrictHostKeyChecking yes
-EOF
-```
-
-Confirm the recorded server ID/address against the provider, then accept this VM's host key at SSH's confirmation prompt. This trusts the first connection; later connections to the same server ID reject changed keys. An unexpected key change requires investigation, not another empty trust file.
-
-```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o StrictHostKeyChecking=ask "$CLUSTER_ID-node1" 'cloud-init status --wait'
-```
+Follow the selected provider's [Hetzner SSH preparation](docs/hetzner.md#prepare-ssh-access) or [Proxmox procedure](docs/proxmox.md). Retain verified host keys bound to the native VM identity, not merely its reusable address.
 
 ## Install K3s
 
-From the workstation, open the new VM's root shell. The command supplies its public address to the remote installation:
-
-```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -t "$CLUSTER_ID-node1" "export VM_IPV4='$HOST'; exec bash -l"
-```
-
-In the new VM's root shell, configure this single-node profile to preserve client source addresses through Traefik. K3s loads the [HelmChartConfig manifest](https://docs.k3s.io/helm#customizing-packaged-components-with-helmchartconfig) during bootstrap:
-
-```bash
-set -euo pipefail
-umask 077
-apt-get update
-apt-get install -y ca-certificates curl openssl
-install -d -m 0700 /root/k3s-downloads
-cd /root/k3s-downloads
-curl -fL --proto '=https' --tlsv1.2 -o k3s-install.sh \
-  https://raw.githubusercontent.com/k3s-io/k3s/3dd98cc58ec34991e7e59b93663eee2e26fc1f65/install.sh
-sha256sum --check <<'SHA256'
-46177d4c99440b4c0311b67233823a8e8a2fc09693f6c89af1a7161e152fbfad  k3s-install.sh
-SHA256
-install -d -m 0755 /var/lib/rancher/k3s/server/manifests
-cat > /var/lib/rancher/k3s/server/manifests/traefik-config.yaml <<'YAML'
-apiVersion: helm.cattle.io/v1
-kind: HelmChartConfig
-metadata:
-  name: traefik
-  namespace: kube-system
-spec:
-  valuesContent: |-
-    service:
-      spec:
-        externalTrafficPolicy: Local
-YAML
-INSTALL_K3S_VERSION='v1.36.5+k3s1' sh ./k3s-install.sh server \
-  --write-kubeconfig-mode=600 --tls-san "$VM_IPV4"
-systemctl status k3s --no-pager
-```
-
-Require K3s to be active. For diagnosis use `journalctl -u k3s`; do not bootstrap over a partial installation.
-
-Return to the workstation before continuing:
-
-```bash
-exit
-```
+After the provider handoff, follow [Install K3s](docs/k3s.md#install-k3s) in cluster scope.
 
 ## Enable workstation access
 
-On the workstation, retrieve the new cluster's kubeconfig. It grants cluster-admin access; keep it private. The temporary file becomes the active kubeconfig only after configuration succeeds:
-
-```bash
-mkdir -p "$(dirname "$KUBECONFIG")"
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'cat /etc/rancher/k3s/k3s.yaml' > "$KUBECONFIG.new"
-KUBECONFIG="$KUBECONFIG.new" kubectl config set-cluster default --server="https://$HOST:6443"
-KUBECONFIG="$KUBECONFIG.new" kubectl config rename-context default "$KUBE_CONTEXT"
-mv "$KUBECONFIG.new" "$KUBECONFIG"
-kubectl --context "$KUBE_CONTEXT" get --raw='/readyz'
-```
+See [Enable workstation access](docs/k3s.md#enable-workstation-access).
 
 ## Install certificate management
 
-```bash
-helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --kube-context "$KUBE_CONTEXT" \
-  --version v1.21.3 --namespace cert-manager --create-namespace \
-  --set crds.enabled=true --wait=legacy --timeout 5m
-```
+See [Install certificate management](docs/k3s.md#install-certificate-management). Issuer selection and application certificates remain separate.
 
 ## Verify the base
 
-On the workstation:
-
-```bash
-kubectl --context "$KUBE_CONTEXT" wait node --all --for=condition=Ready --timeout=180s
-for deployment in coredns local-path-provisioner traefik; do
-  kubectl --context "$KUBE_CONTEXT" -n kube-system rollout status "deployment/$deployment" --timeout=300s
-done
-for deployment in cert-manager cert-manager-webhook cert-manager-cainjector; do
-  kubectl --context "$KUBE_CONTEXT" -n cert-manager rollout status "deployment/$deployment" --timeout=300s
-done
-kubectl --context "$KUBE_CONTEXT" -n kube-system wait service/traefik \
-  --for=jsonpath='{.spec.externalTrafficPolicy}'=Local --timeout=5m
-kubectl --context "$KUBE_CONTEXT" get storageclass,ingressclass
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'iptables -S KUBE-ROUTER-FORWARD'
-hcloud server describe "$ID"
-hcloud firewall describe "$FIREWALL_ID"
-kubectl --context "$KUBE_CONTEXT" version
-helm version --short
-helm --kube-context "$KUBE_CONTEXT" list --all-namespaces
-```
-
-Require a Ready node, six available deployments, default `local-path` storage and Traefik ingress with `externalTrafficPolicy: Local`. Application allowlists still own admission; their acceptance checks verify allowed and denied requests through the actual route. The dedicated firewall must be attached to this VM, with TCP 22/6443 restricted to your IPv4/32 and TCP 80/443 public. No other attached rule may expose the API. The policy-rule check establishes controller setup, not application traffic isolation. Storage is node-local, not replicated.
+See [Verify the base](docs/k3s.md#verify-the-base), including retained-access resumption and application handoff.
 
 ### Retain access and continue
 
-Retain `installation.yaml`, the root, cluster and `base/` `.envrc` selectors, `source-revision`, kubeconfig, trusted host public key and SSH access files independently of the VM. Track selectors, not plaintext access material. A successor also needs their own authorized administrator identity and access to these retained inputs.
-
-Creation is complete. In a fresh Bash shell, follow [Work with an existing cluster](#work-with-an-existing-cluster) to check that retained access works without the creation shell's exported targets. Stop here for a base-only installation.
-
-For a selected application, hand over the actual cluster directory and shared `installation.yaml`; enter cluster scope, not `base/`, before following its README, for example [Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md). Applications own their DNS, certificate issuance, credentials and backups.
+The [shared handoff](docs/k3s.md#retain-access-and-continue) owns retained cluster access and continuation to applications.
 
 ## Work with an existing cluster
 
@@ -364,35 +129,13 @@ cd "$HOME/bartl/acme/acme-installation/clusters/cluster-1"
 
 Continue at the next prompt.
 
+### If your administrative address changed
+
+Follow the selected provider's access procedure: [Hetzner public IPv4 update](docs/hetzner.md#if-your-public-ip-changed) or [Proxmox network/access administration](docs/proxmox.md). Return to cluster scope and continue below. Do not apply Hetzner firewall commands to a Proxmox cluster.
+
 ### If your public IP changed
 
-With the selected Hetzner project's `HCLOUD_TOKEN` supplied, enter machine scope and continue at the next prompt:
-
-```bash
-cd "$CLUSTER_WORK_DIR"
-```
-
-Inspect the recorded VM and dedicated firewall. Confirm the firewall is attached only to this VM and that its TCP 22/6443 rules are the administrative access rules:
-
-```bash
-hcloud server describe "$ID"
-hcloud firewall describe "$FIREWALL_ID"
-```
-
-Update those two rules to your current public IPv4, preserving the other rules:
-
-```bash
-ADMIN_IPV4=$(curl --ipv4 --fail --silent --show-error https://api.ipify.org)
-hcloud firewall describe "$FIREWALL_ID" --output json |
-  jq --arg source "$ADMIN_IPV4/32" '.rules | map(
-    if .direction == "in" and .protocol == "tcp" and (.port == "22" or .port == "6443")
-    then .source_ips = [$source] else . end
-  )' |
-  hcloud firewall replace-rules "$FIREWALL_ID" --rules-file -
-hcloud firewall describe "$FIREWALL_ID"
-```
-
-Require TCP 22/6443 to allow only your new IPv4/32; resolve overlapping rules before relying on the restriction. Return to cluster scope with `cd ..`, then continue at the next prompt.
+For the existing Hetzner link, see [the provider-owned update](docs/hetzner.md#if-your-public-ip-changed). Other providers use their own network/access procedure above.
 
 ### Connect
 
@@ -425,61 +168,35 @@ kubectl --context "$KUBE_CONTEXT" get events --all-namespaces --watch
 ```
 
 ```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -t "$CLUSTER_ID-node1" 'journalctl -u k3s -f'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" -t "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; then journalctl -u k3s -f; else sudo -n journalctl -u k3s -f; fi'
 ```
 
 ## Remove the selected cluster
 
-This removes one fully provisioned single-node cluster created by this recipe: its VM, dedicated firewall and primary IPs. Deleting the VM destroys its node-local application data. Complete application removal or confirm source retirement, settle backup/data retention and remove the cluster's service DNS records first. Do not restart a retired source merely to uninstall it.
+Removal destroys the selected VM's node-local application data. Complete application removal or confirm source retirement, settle backup/data retention and remove service DNS first. Do not restart a retired source just to uninstall it. Verify managed ownership, native identity and absence of other consumers using the provider's procedure; retain records until resource absence is established.
 
-From the prepared cluster directory, select its machine context:
-
-```bash
-cd "$CLUSTER_WORK_DIR"
-```
-
-Continue at the next prompt with the selected provider's `HCLOUD_TOKEN` supplied. Inspect the selected resources:
+From the prepared cluster directory, inspect the recorded provider type without entering machine scope or assuming a default provider:
 
 ```bash
-set -euo pipefail
-yq '{"cluster": .clusters[strenv(CLUSTER_ID)], "vm": .vms[strenv(VM_ID)],
-  "deployments": (.deployments // {} | with_entries(select(.value.cluster == strenv(CLUSTER_ID)))),
-  "provider": .providers[strenv(PROVIDER)]}' "$VALUES"
-hcloud server describe "$ID"
-hcloud primary-ip describe "$IPV4_ID"
-hcloud primary-ip describe "$IPV6_ID"
-hcloud firewall describe "$FIREWALL_ID"
+yq -er '.clusters[strenv(CLUSTER_ID)] | select(.management == "self-managed") |
+  .nodes | select(length == 1) | keys | .[0]' "$VALUES" |
+  while IFS= read -r node; do
+    VM_ID="$node" yq -er '.vms[strenv(VM_ID)].provider as $provider |
+      {"provider": $provider, "type": .providers[$provider].type}' "$VALUES"
+  done
 ```
 
-Confirm that these resources belong to the selected installation and have no other consumers. The VM, both IPs and firewall must be managed, not external/shared resources. Confirm retirement and data disposition for every displayed deployment; their records will be removed too.
+Continue only with the procedure matching that recorded type:
 
-Delete the VM and firewall. The primary IPs created by this recipe have auto-delete enabled and are removed with the VM; verify their absence below.
-
-```bash
-hcloud server delete "$ID"
-hcloud firewall delete "$FIREWALL_ID"
-
-# Verify absence before removing the installation records.
-hcloud server list --output json | jq -e --arg id "$ID" 'all(.[]; (.id | tostring) != $id)'
-hcloud primary-ip list --output json | jq -e --arg v4 "$IPV4_ID" --arg v6 "$IPV6_ID" \
-  'all(.[]; (.id | tostring) != $v4 and (.id | tostring) != $v6)'
-hcloud firewall list --output json | jq -e --arg id "$FIREWALL_ID" 'all(.[]; (.id | tostring) != $id)'
-
-yq -i '
-  [(.deployments // {} | to_entries | .[] | select(.value.cluster == strenv(CLUSTER_ID)) | .key)] as $retired |
-  del(.operations.deployments[] | select(key as $id | $retired | contains([$id]))) |
-  del(.operations.recovery.points[][] | select(.deployment as $id | $retired | contains([$id]))) |
-  del(.deployments[] | select(.cluster == strenv(CLUSTER_ID))) |
-  del(.clusters[strenv(CLUSTER_ID)], .vms[strenv(VM_ID)])
-' "$VALUES"
-cd "$WORK_DIR"
-```
-
-The deleted cluster and its deployments are removed from `installation.yaml`. Other infrastructure and stored backups remain unchanged.
+- `hetzner`: [Remove the selected cluster at Hetzner](docs/hetzner.md#remove-the-selected-cluster).
+- `proxmox`: [Proxmox removal](docs/proxmox.md#remove-the-selected-cluster).
+- Missing or any other type: stop and resolve the provider procedure; there is no Hetzner fallback.
 
 ## Context regression
 
-With Node.js 22, Bash, direnv and Mike Farah yq on `PATH`, run `node tests/context.mjs` from this checkout. It exercises real directory activation across Hetzner machine, external Kubernetes and application contexts, checks stale-field clearing and refusal boundaries, and contacts no provider or cluster.
+With Node.js 22, Bash, direnv and Mike Farah yq on `PATH`, run `node tests/context.mjs` from this checkout. It exercises real directory activation across Hetzner and Proxmox machine, external Kubernetes and application contexts, checks stale-field clearing and refusal boundaries, and contacts no provider or cluster.
+
+For the split documentation, run `node tests/docs.mjs` to check Bash syntax, local links and the provider-free shared procedure. Run `node tests/proxmox.mjs` for the documented image selection and record creation plus UUID/provider-error refusal in isolated command stubs. These checks contact no infrastructure and do not establish live VM qualification.
 
 ## License
 
