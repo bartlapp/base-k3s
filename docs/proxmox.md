@@ -360,7 +360,9 @@ ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
 
 Require `UnitFileState=disabled` and `ActiveState=inactive`. If not, inspect its rule ownership before proceeding; do not globally flush or blindly disable it.
 
-Create the guest-owned table:
+#### Write the guest table
+
+Read the approved CIDRs from provider context and render the table:
 
 ```bash
 ALLOWED_IPV4_CIDRS=$(yq -o=json '.vms[strenv(VM_ID)].configuration.allowedIPv4CIDRs' "$VALUES" |
@@ -384,6 +386,8 @@ EOF
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
   'sudo -n nft --check --file /etc/bartl-base-lan.nft'
 ```
+
+#### Start the guest policy
 
 After successful syntax validation, install and start its service:
 
@@ -464,7 +468,7 @@ ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
   'sudo -n nft --check --file /etc/bartl-base-lan.nft && sudo -n systemctl reload bartl-base-lan'
 ```
 
-Reload replaces only this table and resets its counter. Stopping the oneshot service does not remove its rules. A change to admitted networks requires an access decision, updating `configuration.allowedIPv4CIDRs` and regenerating the table from that record; do not maintain a second desired policy in the guest file.
+Reload replaces only this table and resets its counter. Stopping the oneshot service does not remove its rules. For an approved CIDR change, enter provider context with `cd "$CLUSTER_WORK_DIR"` and continue at the next prompt. Update `vms.<VM_ID>.configuration.allowedIPv4CIDRs` in `installation.yaml`, repeat [Write the guest table](#write-the-guest-table), then run the reload command above and check access. Do not reinstall the service or maintain a second desired policy in the guest file.
 
 ## Resume and inspect the machine
 

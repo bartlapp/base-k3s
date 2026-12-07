@@ -72,6 +72,11 @@ cat .envrc
 direnv allow
 ```
 
+<a id="register-the-hetzner-project"></a>
+<a id="define-the-new-cluster"></a>
+<a id="create-the-vm-with-hetzner"></a>
+<a id="prepare-ssh-access"></a>
+
 ## Choose the provider
 
 Follow one complete provider procedure to establish a new VM and retained SSH access, then continue with the [common K3s procedure](docs/k3s.md#install-k3s):
@@ -79,45 +84,16 @@ Follow one complete provider procedure to establish a new VM and retained SSH ac
 - [Hetzner](docs/hetzner.md): register the project, record and create a VM with a dedicated firewall, verify its access policy and prepare root SSH.
 - [Proxmox](docs/proxmox.md): register the selected host, prepare the Debian VM and routed IPv4 access, verify capacity/persistence and retain its administrator SSH access.
 
-Each provider hands over the same recorded self-managed single-node cluster, observed IPv4 API endpoint and native-identity-bound SSH trust. Enter `$WORK_DIR/clusters/$CLUSTER_ID` (not `base/`) before common installation. The shared procedure uses no provider-derived environment fields or credentials. Provider network exposure remains provider-specific; cert-manager installation does not select an issuer or require public inbound ports.
+Both paths retain the VM identity, IPv4 API endpoint and SSH access, then hand over to the common K3s procedure. Provider networking and removal stay with the selected provider.
 
-The procedures document the stated profiles; their presence does not establish live qualification on every provider or network. Follow the selected provider's prerequisites and limits. Do not mix provider creation or removal commands.
-
-## Register the Hetzner project
-
-Continue with [Register the Hetzner project](docs/hetzner.md#register-the-hetzner-project). For Proxmox, use its [provider procedure](docs/proxmox.md) instead.
-
-## Define the new cluster
-
-Cluster definition is provider-specific: [Hetzner cluster and VM](docs/hetzner.md#define-the-new-cluster) or [Proxmox cluster and VM](docs/proxmox.md). Continue there through VM creation and access preparation; do not copy a provider's configuration into the other provider's workflow.
-
-## Create the VM with Hetzner
-
-See [Create the VM with Hetzner](docs/hetzner.md#create-the-vm-with-hetzner).
-
-## Prepare SSH access
-
-Follow the selected provider's [Hetzner SSH preparation](docs/hetzner.md#prepare-ssh-access) or [Proxmox procedure](docs/proxmox.md). Retain verified host keys bound to the native VM identity, not merely its reusable address.
+<a id="enable-workstation-access"></a>
+<a id="install-certificate-management"></a>
+<a id="verify-the-base"></a>
+<a id="retain-access-and-continue"></a>
 
 ## Install K3s
 
-After the provider handoff, follow [Install K3s](docs/k3s.md#install-k3s) in cluster scope.
-
-## Enable workstation access
-
-See [Enable workstation access](docs/k3s.md#enable-workstation-access).
-
-## Install certificate management
-
-See [Install certificate management](docs/k3s.md#install-certificate-management). Issuer selection and application certificates remain separate.
-
-## Verify the base
-
-See [Verify the base](docs/k3s.md#verify-the-base), including retained-access resumption and application handoff.
-
-### Retain access and continue
-
-The [shared handoff](docs/k3s.md#retain-access-and-continue) owns retained cluster access and continuation to applications.
+After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Certificate issuance remains an application task.
 
 ## Work with an existing cluster
 
@@ -129,13 +105,11 @@ cd "$HOME/bartl/acme/acme-installation/clusters/cluster-1"
 
 Continue at the next prompt.
 
+<a id="if-your-public-ip-changed"></a>
+
 ### If your administrative address changed
 
-Follow the selected provider's access procedure: [Hetzner public IPv4 update](docs/hetzner.md#if-your-public-ip-changed) or [Proxmox network/access administration](docs/proxmox.md). Return to cluster scope and continue below. Do not apply Hetzner firewall commands to a Proxmox cluster.
-
-### If your public IP changed
-
-For the existing Hetzner link, see [the provider-owned update](docs/hetzner.md#if-your-public-ip-changed). Other providers use their own network/access procedure above.
+For Hetzner, [update the administrator IPv4 allowance](docs/hetzner.md#if-your-public-ip-changed). For Proxmox, check whether the new address is still within the admitted networks; [guest admission maintenance](docs/proxmox.md#check-and-maintain-guest-admission) owns any approved policy change. Return to cluster scope before connecting below.
 
 ### Connect
 

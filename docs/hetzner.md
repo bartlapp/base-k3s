@@ -29,7 +29,7 @@ yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
 
 ## Define the new cluster
 
-Choose identifiers for the new cluster and VM, an existing provider entry, and the server location and size. For a second cluster, use `cluster-2` and `vm-2`.
+Choose unused identifiers for the new cluster and VM, an existing provider entry, and the server location and size. For a second cluster, use `cluster-2` and `vm-2`.
 
 ```bash
 export NEW_CLUSTER_ID=cluster-1
@@ -107,7 +107,7 @@ hcloud ssh-key describe "$SSH_KEY_NAME"
 ssh-keygen -E md5 -lf "$SSH_IDENTITY_FILE"
 ```
 
-Inspect the selected size/location and choose an unused server name:
+Inspect the selected size/location and confirm that the derived server name `$VM_NAME` is unused:
 
 ```bash
 hcloud server-type describe "$SERVER_TYPE"
