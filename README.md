@@ -16,8 +16,6 @@ For changes to this recipe or its context tools, start at [repository instructio
 
 Use workstation Bash with the [common operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation) and [direnv hooked into Bash](https://direnv.net/docs/hook.html). Use the selected provider procedure for its additional tools, administrative access, networking and VM prerequisites. Using retained cluster access requires neither provider CLI nor provider credentials. This base supplies node-local persistence, not HA, replicated storage or a host/provider-loss guarantee; application packages own backups and reconstruction.
 
-The creation blocks explicitly activate direnv with `eval "$(direnv export bash)"` where context changes are needed. This runs the approved loader in the current Bash without relying on an interactive prompt. Execute complete fenced blocks directly; do not extract them by line number into a private provisioning script. A supplied checkout at an agreed revision can replace the clone below; set `BASE_REPO` to that checkout without resetting it or switching branches.
-
 ## Get the Base recipe
 
 ```bash
@@ -40,10 +38,9 @@ Enter its actual installation root, which already contains `installation.yaml` a
 
 ```bash
 cd "$HOME/bartl/acme/acme-installation"
-eval "$(direnv export bash)"
 ```
 
-This loads `WORK_DIR`, `VALUES` and retained installation choices. Do not run the new-installation block.
+Continue at the next prompt so direnv loads the retained installation choices. Do not run the new-installation block.
 
 ### Create a new installation
 
@@ -73,7 +70,6 @@ cp "$BASE_REPO/installation.envrc" "$WORK_DIR/.envrc"
 cd "$WORK_DIR"
 cat .envrc
 direnv allow
-eval "$(direnv export bash)"
 ```
 
 ## Choose the provider
@@ -129,10 +125,9 @@ In a fresh Bash shell with direnv enabled, enter the prepared cluster directory:
 
 ```bash
 cd "$HOME/bartl/acme/acme-installation/clusters/cluster-1"
-eval "$(direnv export bash)"
 ```
 
-The retained cluster context is now selected; creation-shell exports are not needed.
+Continue at the next prompt.
 
 ### If your administrative address changed
 
@@ -154,14 +149,12 @@ Run `exit` to return from the VM shell to the workstation before selecting anoth
 
 ```bash
 cd "$WORK_DIR/clusters/cluster-2"
-eval "$(direnv export bash)"
 ```
 
 Return to installation scope when finished:
 
 ```bash
 cd "$WORK_DIR"
-eval "$(direnv export bash)"
 ```
 
 Installation scope clears the Kubernetes target. Leaving the installation restores the shell's previous environment; it does not revoke credentials.
@@ -185,12 +178,9 @@ Removal destroys the selected VM's node-local application data. Complete applica
 From the prepared cluster directory, inspect the recorded provider type without entering machine scope or assuming a default provider:
 
 ```bash
-yq -er '.clusters[strenv(CLUSTER_ID)] | select(.management == "self-managed") |
-  .nodes | select(length == 1) | keys | .[0]' "$VALUES" |
-  while IFS= read -r node; do
-    VM_ID="$node" yq -er '.vms[strenv(VM_ID)].provider as $provider |
-      {"provider": $provider, "type": .providers[$provider].type}' "$VALUES"
-  done
+yq '.clusters[strenv(CLUSTER_ID)].nodes | keys' "$VALUES"
+yq '.vms | map_values(.provider)' "$VALUES"
+yq '.providers | map_values(.type)' "$VALUES"
 ```
 
 Continue only with the procedure matching that recorded type:
@@ -203,13 +193,7 @@ Continue only with the procedure matching that recorded type:
 
 With Node.js 22, Bash, direnv and Mike Farah yq on `PATH`, run `node tests/context.mjs` from this checkout. It exercises real directory activation across Hetzner and Proxmox machine, external Kubernetes and application contexts, checks stale-field clearing and refusal boundaries, and contacts no provider or cluster.
 
-For the split documentation, run `node tests/docs.mjs` to check Bash syntax, local links and the provider-free shared procedure. Run `node tests/proxmox.mjs` for the documented image selection and record creation plus UUID/provider-error refusal in isolated command stubs. These checks contact no infrastructure and do not establish live VM qualification.
-
-Run `node tests/dns.mjs` for the qualification DNS release gate: both authorities must confirm absence; stale records, aliases, failed queries and nonauthoritative answers must stop address release. It uses isolated command stubs and makes no DNS/API calls.
-
-Run `node tests/reboot.mjs` for recovery beyond stale API/Pod readiness. It exercises transient exec/ingress availability and refuses permanent unavailability, an unchanged boot ID, wrong PVC data and a wrong client source without contacting infrastructure.
-
-The [live functional qualification](docs/qualification.md) supplies the additional workload, storage, policy and guest-reboot checks. It is separate from ordinary operation and requires explicit authorization for its disruption and temporary resources.
+Run `node tests/docs.mjs` for Bash syntax, local links and the provider-free shared procedure. Run `node tests/proxmox.mjs` for image/record transformations, native VM command arguments, checksum failure, guest-policy rendering and scoped record removal. These isolated checks contact no infrastructure.
 
 ## License
 

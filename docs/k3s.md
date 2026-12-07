@@ -6,49 +6,35 @@ Use this after [Hetzner provisioning](hetzner.md#continue-with-k3s) or [Proxmox 
 
 ### Check the provider handoff
 
-Start in workstation Bash with direnv enabled. The provider procedure must have retained:
+Start after the provider handoff with the VM's observed IPv4 API endpoint and retained `ssh.config`. The SSH account is root or an administrator with passwordless sudo; networking, capacity and guest egress have been checked in the provider procedure.
 
-- One recorded self-managed K3s cluster with one server VM, and `clusters.<cluster>.observed.api.endpoint` selecting `https://IPv4:6443`. A routed LAN IPv4 is valid; a public address is not required. The node's address and route are verified at handoff; bootstrap below establishes the API listener.
-- `CLUSTER_WORK_DIR=$WORK_DIR/clusters/$CLUSTER_ID/base`, an `ssh.config` with alias `$CLUSTER_ID-node1`, and a retained verified `known_hosts` file bound to the VM's native identity. SSH uses root or an administrator such as `debian` with noninteractive passwordless sudo. Do not convert an existing administrator login to root SSH.
-- Verified compute and disk capacity for the selected workloads and reconstruction staging, with the accepted node-local persistence/host-loss boundary. The provider must have established the authorized SSH/API administrator networks and admitted application-client networks, including routing/firewall behavior.
-- Working node DNS resolution, Debian package access, HTTPS downloads for the installer, image registries and charts, and required application egress. Application public DNS and certificate-validation reachability are separate prerequisites of the selected application and issuer.
-
-Enter the cluster directory before continuing; it loads only cluster access, not provider-derived environment fields. Do not run these commands from the provider `base/` directory:
+Enter cluster scope, not provider `base/` scope:
 
 ```bash
 cd "$WORK_DIR/clusters/$CLUSTER_ID"
-eval "$(direnv export bash)"
 ```
 
-The explicit activation also works in a Bash session without a prompt hook. Derive the API address from the authoritative record:
+At the next prompt, derive the API address from the installation record:
 
 ```bash
 set -euo pipefail
 umask 077
 API_ENDPOINT=$(yq -er '.clusters[strenv(CLUSTER_ID)].observed.api.endpoint' "$VALUES")
-[[ "$API_ENDPOINT" =~ ^https://([0-9]{1,3}\.){3}[0-9]{1,3}:6443$ ]]
 HOST=${API_ENDPOINT#https://}
 HOST=${HOST%:6443}
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
-  'if [ "$(id -u)" -ne 0 ]; then sudo -n true; fi'
 ```
 
-An API address is not a `nodeIP` selection: K3s chooses its node address from the VM's networking. The TLS SAN below permits access via the recorded endpoint; it does not force that address onto an interface. Verify actual node addresses and routing below. Stop if the default K3s pod range `10.42.0.0/16` or service range `10.43.0.0/16` overlaps this site's routed networks; this fixed profile does not apply custom network ranges.
-
-The executable selections below pin K3s and cert-manager. They do not consume optional `clusters.<cluster>.configuration` fields such as `version`, `clusterCIDR`, `serviceCIDR`, `clusterDNS`, `disable` or `tlsSANs`. The installed components and SAN come from these commands, not those fields. Do not assume changing a record changes a running cluster or these commands; reconcile a conflicting profile before installation.
+The K3s Pod range `10.42.0.0/16` and Service range `10.43.0.0/16` must not overlap the site's networks. The commands below select the K3s version and profile; optional configuration fields in the installation schema do not change these commands.
 
 ### Bootstrap the VM
 
-Run this complete block on the workstation. SSH executes the enclosed commands in a privileged Bash on the VM; root works directly and an existing non-root administrator uses passwordless sudo. No interactive remote shell or temporary script is needed. K3s loads the [HelmChartConfig manifest](https://docs.k3s.io/helm#customizing-packaged-components-with-helmchartconfig) during bootstrap.
-
-This is first installation, not repair of a partial installation:
+Run this block on the workstation for a VM without K3s. SSH runs it as root, using the existing administrator's sudo access where needed. K3s reads the Traefik configuration during bootstrap to preserve client source addresses.
 
 ```bash
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
   "if [ \"\$(id -u)\" -eq 0 ]; then exec env API_IPV4='$HOST' bash -s; else exec sudo -n env API_IPV4='$HOST' bash -s; fi" <<'REMOTE'
 set -euo pipefail
 umask 077
-test ! -e /etc/systemd/system/k3s.service
 apt-get update
 apt-get install -y ca-certificates curl openssl
 install -d -m 0700 /root/k3s-downloads
@@ -94,7 +80,7 @@ kubectl --context "$KUBE_CONTEXT" get --raw='/readyz'
 
 ## Install certificate management
 
-This installs cert-manager and its CRDs only. It creates no Issuer, ClusterIssuer or application certificate, chooses neither DNS01 nor HTTP01, and changes no firewall rules. Follow the selected application’s certificate procedure and issuer requirements; DNS01 credentials and implementation are not supplied by this base. HTTP01 requires the appropriate public DNS and inbound route only when that validation method is chosen.
+Install cert-manager and its CRDs. Issuer selection and certificate issuance belong to the application procedure; this step requires neither DNS credentials nor public HTTP-01 access.
 
 ```bash
 helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --kube-context "$KUBE_CONTEXT" \
@@ -127,12 +113,12 @@ helm --kube-context "$KUBE_CONTEXT" list --all-namespaces
 
 Require a Ready node, six available deployments, default `local-path` storage and Traefik ingress with `externalTrafficPolicy: Local`. Application allowlists still own admission; their acceptance checks verify allowed and denied requests through the actual route. Check that the reported internal node IPv4 belongs to the intended node network and that the workstation reaches the recorded API endpoint. Provider firewall/routing verification remains in the selected provider procedure. The policy-rule check establishes controller setup, not application traffic isolation. Storage is node-local, not replicated.
 
+After a guest reboot, readiness can precede container recovery. Check actual application access and persistent data before treating the service as recovered.
+
 ### Retain access and continue
 
 Retain `installation.yaml`, the root, cluster and `base/` `.envrc` selectors, `source-revision`, kubeconfig, trusted host public key and SSH access files independently of the VM. Track selectors, not plaintext access material. A successor also needs their own authorized administrator identity and access to these retained inputs.
 
 Creation is complete. In a fresh Bash shell, follow [Work with an existing cluster](../README.md#work-with-an-existing-cluster) to check that retained access works without the creation shell's exported targets. Stop here for a base-only installation.
-
-For infrastructure qualification, continue with the separate [functional qualification](qualification.md). Its temporary workloads and controlled guest reboot are not required for every ordinary connection.
 
 For a selected application, hand over the actual cluster directory and shared `installation.yaml`; enter cluster scope, not `base/`, before following its README, for example [Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md). Applications own their DNS, certificate issuance, credentials and backups.

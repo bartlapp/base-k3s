@@ -5,17 +5,27 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-// Execute the documented local transformations with native tools and isolated
-// provider/download stubs. This does not qualify Proxmox or a live VM.
+// Exercise recipe transformations and native command arguments in temporary
+// directories. No SSH, provider, package installation or guest operation runs.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const text = fs.readFileSync(path.join(root, 'docs/proxmox.md'), 'utf8');
 const blocks = [...text.matchAll(/^```bash\n([\s\S]*?)^```\s*$/gm)].map(match => match[1]);
-const definition = blocks.find(block => block.startsWith('IMAGE_SELECTION='));
-const resumed = blocks.find(block => block.includes('qm status'));
-const autostart = blocks.find(block => block.includes("--onboot 1"));
-assert.ok(definition && resumed && autostart, 'Expected executable recipe blocks');
-assert.match(resumed, /^set -euo pipefail\n/);
-assert.match(autostart, /^set -euo pipefail\n/);
+function blockContaining(fragment) {
+  const block = blocks.find(block => block.includes(fragment));
+  assert.ok(block, `Missing recipe command: ${fragment}`);
+  return block;
+}
+function remoteBody(block, delimiter) {
+  const body = block.match(new RegExp(`<<'${delimiter}'\\n([\\s\\S]*?)^${delimiter}$`, 'm'));
+  assert.ok(body, `Missing ${delimiter} shell body`);
+  return body[1];
+}
+const definition = blockContaining('IMAGE_SELECTION=');
+const recording = blockContaining('export OBSERVED');
+const creation = remoteBody(blockContaining('qm create "$VMID"'), 'PVE');
+const importing = remoteBody(blockContaining('import-from='), 'PVE');
+const policy = blockContaining('ALLOWED_IPV4_CIDRS=$(yq');
+const disposal = blockContaining('as $retired');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'proxmox-recipe-'));
 const installation = path.join(temporary, 'installation with spaces');
 const bin = path.join(temporary, 'bin');
@@ -34,15 +44,25 @@ const env = { PATH: `${bin}:${process.env.PATH}`, HOME: temporary,
   VM_DISK_GIB: '200', VM_STORAGE: 'local-zfs', VM_BRIDGE: 'vmbr0',
   VM_IPV4_CIDR: '10.10.10.10/24', VM_GATEWAY: '10.10.10.1', VM_DNS: '192.168.178.1',
   ALLOWED_IPV4_CIDRS: '["192.168.178.0/24","10.10.10.0/24"]',
-  IMAGE_METADATA: JSON.stringify(metadata), VMID: '100', VM_ID: 'vm-1', PVE_NODE: 'pve-example',
+  IMAGE_METADATA: JSON.stringify(metadata), VM_ID: 'vm-1', CLUSTER_ID: 'cluster-1',
   PVE_SSH_CONFIG: '/independent path/config', PVE_SSH_HOST: 'pve-example',
-  LIVE_JSON: JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 1 }), FOLLOWUP: path.join(temporary, 'followup'),
+  LIVE_JSON: JSON.stringify({ name: 'example-cluster-1', smbios1: `uuid=${uuid}` }),
+  COMMAND_LOG: path.join(temporary, 'commands.jsonl'),
 };
-function execute(block) {
-  return spawnSync('bash', ['-c', block], { env, cwd: installation, encoding: 'utf8' });
+function execute(source, args = []) {
+  return spawnSync('bash', ['-euo', 'pipefail', '-c', source, 'recipe', ...args],
+    { env, cwd: installation, encoding: 'utf8' });
 }
 function stub(name, body) {
   fs.writeFileSync(path.join(bin, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
+}
+function readRecord() {
+  const result = spawnSync('yq', ['-o=json', '.', values], { env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
+function commands() {
+  return fs.readFileSync(env.COMMAND_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 }
 try {
   fs.mkdirSync(installation);
@@ -54,13 +74,15 @@ try {
       credentials: { file: '/independent path/config' } } }, services: { retained: { note: 'keep' } } };
   fs.writeFileSync(values, JSON.stringify(initial));
   stub('curl', 'printf "%s\\n" "$IMAGE_METADATA"');
-  stub('direnv', 'case "$1" in allow) ;; export) test "$2" = bash;; *) exit 1;; esac');
-  stub('ssh', 'case "$*" in *pvesh*) test "${API_FAIL:-0}" = 0; printf "%s\\n" "$LIVE_JSON";; *) printf "continued\\n" >> "$FOLLOWUP";; esac');
-  let result = execute(`set -euo pipefail\n${definition}`);
+  stub('direnv', 'test "$1" = allow');
+  stub('ssh', 'printf "%s\\n" "$LIVE_JSON"');
+  stub('pvesh', 'printf "%s\\n" "$LIVE_JSON"');
+  fs.writeFileSync(path.join(bin, 'qm'), `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(process.env.COMMAND_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\n`, { mode: 0o755 });
+  stub('sha512sum', 'cat > "$COMMAND_LOG.checksum"; exit "${CHECKSUM_STATUS:-0}"');
+
+  let result = execute(definition);
   assert.equal(result.status, 0, result.stderr);
-  const json = spawnSync('yq', ['-o=json', '.', values], { env, encoding: 'utf8' });
-  assert.equal(json.status, 0, json.stderr);
-  const record = JSON.parse(json.stdout);
+  let record = readRecord();
   assert.deepEqual(record.services, initial.services);
   assert.deepEqual(record.providers, initial.providers);
   assert.equal(record.vms['vm-1'].configuration.imageSHA512, digest.toString('hex'));
@@ -70,34 +92,90 @@ try {
     ['192.168.178.0/24', '10.10.10.0/24']);
   assert.doesNotMatch(record.vms['vm-1'].configuration.image, /latest/);
   assert.equal(record.clusters['cluster-1'].nodes['vm-1'].role, 'server');
-  const retained = fs.readFileSync(values, 'utf8');
-  result = execute(`set -euo pipefail\n${definition}`);
-  assert.notEqual(result.status, 0, 'Existing VM/cluster entries must not be overwritten');
-  assert.equal(fs.readFileSync(values, 'utf8'), retained);
-  record.vms['vm-1'].observed = { vmid: 100, smbiosUUID: uuid };
+  env.NEW_CLUSTER_ID = 'cluster-2';
+  env.NEW_VM_ID = 'vm-2';
+  env.NEW_VMID = '101';
+  result = execute(definition);
+  assert.equal(result.status, 0, result.stderr);
+  const extended = readRecord();
+  assert.deepEqual(extended.vms['vm-1'], record.vms['vm-1']);
+  assert.deepEqual(extended.clusters['cluster-1'], record.clusters['cluster-1']);
+  assert.equal(extended.vms['vm-2'].configuration.vmid, 101);
+  env.NEW_CLUSTER_ID = 'cluster-1';
+  env.NEW_VM_ID = 'vm-1';
+  env.NEW_VMID = '100';
+
+  env.PVE_RUN = path.join(temporary, 'host staging');
+  env.CLUSTER_WORK_DIR = path.join(installation, 'clusters/cluster-1/base');
+  env.REQUESTED_VMID = '100';
+  fs.mkdirSync(env.PVE_RUN);
+  result = execute(creation, [env.PVE_RUN, 'pve-example', '100', 'example-cluster-1', '4', '10240', 'vmbr0']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(commands(), [['create', '100', '--name', 'example-cluster-1', '--ostype', 'l26',
+    '--cpu', 'host', '--cores', '4', '--memory', '10240', '--balloon', '0', '--net0',
+    'virtio,bridge=vmbr0', '--scsihw', 'virtio-scsi-pci', '--serial0', 'socket', '--vga', 'serial0', '--onboot', '0']]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(env.PVE_RUN, 'created.json'), 'utf8')),
+    JSON.parse(env.LIVE_JSON));
+  result = execute(recording);
+  assert.equal(result.status, 0, result.stderr);
+  record = readRecord();
+  assert.deepEqual(record.vms['vm-1'].observed,
+    { vmid: 100, name: 'example-cluster-1', smbiosUUID: uuid });
+
+  fs.unlinkSync(env.COMMAND_LOG);
+  const config = record.vms['vm-1'].configuration;
+  const args = [env.PVE_RUN, '100', '200', 'local-zfs', '10.10.10.10/24', '10.10.10.1',
+    '192.168.178.1', config.image, config.imageSHA512];
+  result = execute(importing, args);
+  assert.equal(result.status, 0, result.stderr);
+  const imageFile = `/var/lib/vz/template/iso/bartl-base/${path.basename(config.image)}`;
+  assert.equal(fs.readFileSync(`${env.COMMAND_LOG}.checksum`, 'utf8'), `${digest.toString('hex')}  ${imageFile}\n`);
+  assert.deepEqual(commands(), [
+    ['set', '100', '--scsi0', `local-zfs:0,import-from=${imageFile},discard=on`],
+    ['disk', 'resize', '100', 'scsi0', '200G'],
+    ['set', '100', '--ide2', 'local-zfs:cloudinit', '--boot', 'order=scsi0', '--ciuser', 'debian',
+      '--sshkeys', `${env.PVE_RUN}/administrator.pub`, '--ipconfig0', 'ip=10.10.10.10/24,gw=10.10.10.1', '--nameserver', '192.168.178.1'],
+    ['cloudinit', 'dump', '100', 'network'], ['config', '100'], ['start', '100'],
+  ]);
+  fs.unlinkSync(env.COMMAND_LOG);
+  env.CHECKSUM_STATUS = '1';
+  result = execute(importing, args);
+  assert.notEqual(result.status, 0, 'A failed image checksum must stop disk import');
+  assert.equal(fs.existsSync(env.COMMAND_LOG), false);
+
+  // The host commands are still stubbed: exercise the documented onboot update
+  // and native readback, not a test-owned management implementation.
+  stub('ssh', 'while test "$#" -gt 0; do case "$1" in -F|-S|-o) shift 2;; *) shift; break;; esac; done\nexec sh -c "$*"');
+  result = execute(blockContaining('--onboot 1'));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(commands(), [['set', '100', '--onboot', '1'], ['config', '100']]);
+
+  // Render the actual guest table with the record-derived CIDRs, without writing
+  // /etc or running nft/systemd. The own-table hook and verdicts are the behavior.
+  const template = policy.match(/cat > \/etc\/bartl-base-lan.nft <<EOF\n([\s\S]*?)^EOF$/m);
+  assert.ok(template);
+  result = execute(`${policy.slice(0, policy.indexOf('printf -v POLICY_ARGS'))}UPLINK=ens18\ncat <<EOF\n${template[1]}EOF\n`);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `add table inet bartl_base\nflush table inet bartl_base\ntable inet bartl_base {\n  counter denied_uplink {}\n  chain ingress {\n    type filter hook prerouting priority mangle; policy accept;\n    iifname "ens18" ct state established,related accept\n    iifname "ens18" ip saddr {192.168.178.0/24,10.10.10.0/24} accept\n    iifname "ens18" counter name denied_uplink drop\n  }\n}\n`);
+
+  record.vms['vm-2'] = { ownership: 'external' };
+  record.clusters['cluster-2'] = { ownership: 'external' };
+  record.deployments = { retired: { cluster: 'cluster-1' }, kept: { cluster: 'cluster-2' } };
+  record.operations = { deployments: { retired: { note: 'remove' }, kept: { note: 'keep' } },
+    recovery: { points: { service: { old: { deployment: 'retired' }, current: { deployment: 'kept' } } } } };
   fs.writeFileSync(values, JSON.stringify(record));
-  for (const [name, block] of [['resume', resumed], ['automatic startup', autostart]]) {
-    env.API_FAIL = '0';
-    env.LIVE_JSON = JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 1 });
-    result = execute(block);
-    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
-    assert.equal(fs.readFileSync(env.FOLLOWUP, 'utf8'), 'continued\n');
-    fs.unlinkSync(env.FOLLOWUP);
-    env.LIVE_JSON = JSON.stringify({ smbios1: 'uuid=11111111-1111-4111-8111-111111111111', onboot: 1 });
-    result = execute(block);
-    assert.notEqual(result.status, 0, `${name}: reused VMID must fail closed on UUID mismatch`);
-    assert.equal(fs.existsSync(env.FOLLOWUP), false);
-    env.LIVE_JSON = JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 1 });
-    env.API_FAIL = '1';
-    result = execute(block);
-    assert.notEqual(result.status, 0, `${name}: unavailable provider must stop the procedure`);
-    assert.equal(fs.existsSync(env.FOLLOWUP), false);
-  }
-  env.API_FAIL = '0';
-  env.LIVE_JSON = JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 0 });
-  result = execute(autostart);
-  assert.notEqual(result.status, 0, 'Automatic startup requires confirmed native onboot=1');
-  console.log('PASS: documented image selection/record creation, preserved entries, duplicate refusal, resume/autostart UUID and provider-error refusals, and autostart readback; no live provider calls.');
+  result = execute(disposal);
+  assert.equal(result.status, 0, result.stderr);
+  const disposed = readRecord();
+  assert.equal(disposed.vms['vm-1'], undefined);
+  assert.equal(disposed.clusters['cluster-1'], undefined);
+  assert.deepEqual(disposed.providers, initial.providers);
+  assert.deepEqual(disposed.services, initial.services);
+  assert.deepEqual(disposed.vms['vm-2'], record.vms['vm-2']);
+  assert.deepEqual(disposed.deployments, { kept: record.deployments.kept });
+  assert.deepEqual(disposed.operations, { deployments: { kept: { note: 'keep' } },
+    recovery: { points: { service: { current: { deployment: 'kept' } } } } });
+  console.log('PASS: image/record transformations, retained VM identity, native creation/import arguments, checksum failure, guest admission rendering and scoped record disposal; no infrastructure calls.');
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }

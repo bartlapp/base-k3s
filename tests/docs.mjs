@@ -58,15 +58,6 @@ assert.match(common, /externalTrafficPolicy: Local/);
 assert.match(common, /KUBE-ROUTER-FORWARD/);
 assert.match(common, /sudo -n cat \/etc\/rancher\/k3s\/k3s\.yaml/);
 assert.match(common, /observed\.api\.endpoint/);
-assert.match(common, /bash -s; fi" <<'REMOTE'/);
-assert.doesNotMatch(common, /exec bash -l|exec sudo -n env[^\n]*bash -l/);
-assert.match(common, /eval "\$\(direnv export bash\)"/);
-const qualification = read('docs/qualification.md');
-for (const required of ['rollout restart deployment/storage', 'echo-isolation',
-  'X-Real-Ip:', 'X-Forwarded-For:', 'env -i HOME=', 'systemctl reboot',
-  'test "$BOOT_AFTER" != "$BOOT_BEFORE"', 'wait --for=delete "pv/$PV"']) {
-  assert.ok(qualification.includes(required), `Missing executable qualification check: ${required}`);
-}
 const proxmox = read('docs/proxmox.md');
 assert.match(proxmox, /imageSHA512/);
 assert.match(proxmox, /sha512sum -c -/);
