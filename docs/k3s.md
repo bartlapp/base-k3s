@@ -17,9 +17,10 @@ Enter the cluster directory before continuing; it loads only cluster access, not
 
 ```bash
 cd "$WORK_DIR/clusters/$CLUSTER_ID"
+eval "$(direnv export bash)"
 ```
 
-Continue at the next prompt, then derive the API address from the authoritative record:
+The explicit activation also works in a Bash session without a prompt hook. Derive the API address from the authoritative record:
 
 ```bash
 set -euo pipefail
@@ -36,20 +37,18 @@ An API address is not a `nodeIP` selection: K3s chooses its node address from th
 
 The executable selections below pin K3s and cert-manager. They do not consume optional `clusters.<cluster>.configuration` fields such as `version`, `clusterCIDR`, `serviceCIDR`, `clusterDNS`, `disable` or `tlsSANs`. The installed components and SAN come from these commands, not those fields. Do not assume changing a record changes a running cluster or these commands; reconcile a conflicting profile before installation.
 
-### Open the privileged VM shell
+### Bootstrap the VM
 
-From the workstation, open a root shell through the retained SSH account. Root works directly; a non-root account uses its existing passwordless sudo:
+Run this complete block on the workstation. SSH executes the enclosed commands in a privileged Bash on the VM; root works directly and an existing non-root administrator uses passwordless sudo. No interactive remote shell or temporary script is needed. K3s loads the [HelmChartConfig manifest](https://docs.k3s.io/helm#customizing-packaged-components-with-helmchartconfig) during bootstrap.
 
-```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -t "$CLUSTER_ID-node1" \
-  "if [ \"\$(id -u)\" -eq 0 ]; then export API_IPV4='$HOST'; exec bash -l; else exec sudo -n env API_IPV4='$HOST' bash -l; fi"
-```
-
-In that privileged VM shell, configure this single-node profile to preserve client source addresses through Traefik. K3s loads the [HelmChartConfig manifest](https://docs.k3s.io/helm#customizing-packaged-components-with-helmchartconfig) during bootstrap. This is first installation, not a way to repair or overwrite a partial installation:
+This is first installation, not repair of a partial installation:
 
 ```bash
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
+  "if [ \"\$(id -u)\" -eq 0 ]; then exec env API_IPV4='$HOST' bash -s; else exec sudo -n env API_IPV4='$HOST' bash -s; fi" <<'REMOTE'
 set -euo pipefail
 umask 077
+test ! -e /etc/systemd/system/k3s.service
 apt-get update
 apt-get install -y ca-certificates curl openssl
 install -d -m 0700 /root/k3s-downloads
@@ -75,15 +74,10 @@ YAML
 INSTALL_K3S_VERSION='v1.36.5+k3s1' sh ./k3s-install.sh server \
   --write-kubeconfig-mode=600 --tls-san "$API_IPV4"
 systemctl status k3s --no-pager
+REMOTE
 ```
 
-Require K3s to be active. For diagnosis use `journalctl -u k3s`; do not bootstrap over a partial installation.
-
-Return to the workstation before continuing:
-
-```bash
-exit
-```
+Require K3s to be active. The block returns to the workstation automatically. On failure, inspect the existing service and journal through the retained SSH account; do not replay bootstrap over a partial installation.
 
 ## Enable workstation access
 
@@ -138,5 +132,7 @@ Require a Ready node, six available deployments, default `local-path` storage an
 Retain `installation.yaml`, the root, cluster and `base/` `.envrc` selectors, `source-revision`, kubeconfig, trusted host public key and SSH access files independently of the VM. Track selectors, not plaintext access material. A successor also needs their own authorized administrator identity and access to these retained inputs.
 
 Creation is complete. In a fresh Bash shell, follow [Work with an existing cluster](../README.md#work-with-an-existing-cluster) to check that retained access works without the creation shell's exported targets. Stop here for a base-only installation.
+
+For infrastructure qualification, continue with the separate [functional qualification](qualification.md). Its temporary workloads and controlled guest reboot are not required for every ordinary connection.
 
 For a selected application, hand over the actual cluster directory and shared `installation.yaml`; enter cluster scope, not `base/`, before following its README, for example [Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md). Applications own their DNS, certificate issuance, credentials and backups.

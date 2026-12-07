@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const files = ['README.md', 'docs/hetzner.md', 'docs/proxmox.md', 'docs/k3s.md'];
+const files = ['README.md', ...readdirSync(resolve(root, 'docs'))
+  .filter(file => file.endsWith('.md')).map(file => `docs/${file}`)];
 const read = file => readFileSync(resolve(root, file), 'utf8');
 const headings = text => {
   const counts = new Map();
@@ -57,6 +58,15 @@ assert.match(common, /externalTrafficPolicy: Local/);
 assert.match(common, /KUBE-ROUTER-FORWARD/);
 assert.match(common, /sudo -n cat \/etc\/rancher\/k3s\/k3s\.yaml/);
 assert.match(common, /observed\.api\.endpoint/);
+assert.match(common, /bash -s; fi" <<'REMOTE'/);
+assert.doesNotMatch(common, /exec bash -l|exec sudo -n env[^\n]*bash -l/);
+assert.match(common, /eval "\$\(direnv export bash\)"/);
+const qualification = read('docs/qualification.md');
+for (const required of ['rollout restart deployment/storage', 'echo-isolation',
+  'X-Real-Ip:', 'X-Forwarded-For:', 'env -i HOME=', 'systemctl reboot',
+  'test "$BOOT_AFTER" != "$BOOT_BEFORE"', 'wait --for=delete "pv/$PV"']) {
+  assert.ok(qualification.includes(required), `Missing executable qualification check: ${required}`);
+}
 const proxmox = read('docs/proxmox.md');
 assert.match(proxmox, /imageSHA512/);
 assert.match(proxmox, /sha512sum -c -/);
@@ -66,8 +76,9 @@ assert.match(proxmox, /--balloon 0/);
 assert.match(proxmox, /--onboot 0/);
 assert.doesNotMatch(proxmox, /--boot order=scsi0 --onboot 1/);
 assert.match(proxmox, /qm set '\$REQUESTED_VMID' --onboot 1/);
+assert.ok(proxmox.indexOf('## Verify guest access and hand over') >= 0);
 assert.ok(proxmox.indexOf("qm set '$REQUESTED_VMID' --onboot 1") >
-  proxmox.indexOf("curl --fail --silent --show-error --head https://get.k3s.io"),
+  proxmox.indexOf('## Verify guest access and hand over'),
   'Automatic startup follows guest preparation checks');
 assert.doesNotMatch(proxmox, /qm destroy[^\n]*(?:--purge|--destroy-unreferenced-disks)/);
 console.log(`Documentation checks passed: ${blocks} Bash blocks, ${links} local links, compatibility anchors and shared-profile boundaries.`);

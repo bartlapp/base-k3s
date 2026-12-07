@@ -33,6 +33,7 @@ const env = { PATH: `${bin}:${process.env.PATH}`, HOME: temporary,
   CLUSTER_PROVIDER: 'proxmox', NEW_VMID: '100', VM_CORES: '4', VM_MEMORY_MIB: '10240',
   VM_DISK_GIB: '200', VM_STORAGE: 'local-zfs', VM_BRIDGE: 'vmbr0',
   VM_IPV4_CIDR: '10.10.10.10/24', VM_GATEWAY: '10.10.10.1', VM_DNS: '192.168.178.1',
+  ALLOWED_IPV4_CIDRS: '["192.168.178.0/24","10.10.10.0/24"]',
   IMAGE_METADATA: JSON.stringify(metadata), VMID: '100', VM_ID: 'vm-1', PVE_NODE: 'pve-example',
   PVE_SSH_CONFIG: '/independent path/config', PVE_SSH_HOST: 'pve-example',
   LIVE_JSON: JSON.stringify({ smbios1: `uuid=${uuid}`, onboot: 1 }), FOLLOWUP: path.join(temporary, 'followup'),
@@ -53,7 +54,7 @@ try {
       credentials: { file: '/independent path/config' } } }, services: { retained: { note: 'keep' } } };
   fs.writeFileSync(values, JSON.stringify(initial));
   stub('curl', 'printf "%s\\n" "$IMAGE_METADATA"');
-  stub('direnv', 'test "$1" = allow');
+  stub('direnv', 'case "$1" in allow) ;; export) test "$2" = bash;; *) exit 1;; esac');
   stub('ssh', 'case "$*" in *pvesh*) test "${API_FAIL:-0}" = 0; printf "%s\\n" "$LIVE_JSON";; *) printf "continued\\n" >> "$FOLLOWUP";; esac');
   let result = execute(`set -euo pipefail\n${definition}`);
   assert.equal(result.status, 0, result.stderr);
@@ -65,6 +66,8 @@ try {
   assert.equal(record.vms['vm-1'].configuration.imageSHA512, digest.toString('hex'));
   assert.equal(record.vms['vm-1'].configuration.vmid, 100);
   assert.equal(record.vms['vm-1'].configuration.ipv4CIDR, '10.10.10.10/24');
+  assert.deepEqual(record.vms['vm-1'].configuration.allowedIPv4CIDRs,
+    ['192.168.178.0/24', '10.10.10.0/24']);
   assert.doesNotMatch(record.vms['vm-1'].configuration.image, /latest/);
   assert.equal(record.clusters['cluster-1'].nodes['vm-1'].role, 'server');
   const retained = fs.readFileSync(values, 'utf8');
