@@ -262,9 +262,9 @@ Start in the calling package's workstation shell after its namespace and connect
 Before first issuance, inspect the challenge name at the authoritative DNS servers. Require no unrelated TXT value or competing issuance for this name:
 
 ```bash
-DNS_ZONE=$(dig "$TLS_HOST" SOA +noall +answer +authority | awk '$4 == "SOA" {print $1; exit}')
-test -n "$DNS_ZONE"
-for server in $(dig +short "$DNS_ZONE" NS); do
+CERT_DNS_ZONE=$(dig "$TLS_HOST" SOA +noall +answer +authority | awk '$4 == "SOA" {print $1; exit}')
+test -n "$CERT_DNS_ZONE"
+for server in $(dig +short "$CERT_DNS_ZONE" NS); do
   dig @"$server" "_acme-challenge.$TLS_HOST" TXT +norecurse +noall +comments +answer
 done
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create -f - <<EOF
@@ -319,7 +319,9 @@ Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Req
 Confirm challenge cleanup at every authoritative server:
 
 ```bash
-for server in $(dig +short "$DNS_ZONE" NS); do
+CERT_DNS_ZONE=$(dig "$TLS_HOST" SOA +noall +answer +authority | awk '$4 == "SOA" {print $1; exit}')
+test -n "$CERT_DNS_ZONE"
+for server in $(dig +short "$CERT_DNS_ZONE" NS); do
   dig @"$server" "_acme-challenge.$TLS_HOST" TXT +norecurse +noall +comments +answer
 done
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get challenges
