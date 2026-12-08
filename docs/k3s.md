@@ -125,6 +125,57 @@ For a selected application, hand over the actual cluster directory and shared `i
 
 ## Prepare DNS-01 issuance
 
+Choose the section for the hosted DNS zone: [deSEC](#desec) or [united-domains](#united-domains). Both use unmodified upstream cert-manager webhooks and need outbound HTTPS/DNS, not public HTTP-01 ingress. Certificate issuance stays independent of application releases.
+
+### deSEC
+
+Start with cert-manager installed, explicit cluster access (`KUBECONFIG`, `KUBE_CONTEXT`), Helm, kubectl and a supplied `DESEC_TOKEN` environment variable authorized for the existing zone. Keep tracing off. Inspect the existing zone and RRsets through deSEC before selecting unused certificate names; never recreate a zone or change delegation/DNSSEC. In the disposable ACME environment, select the supplied token with `export DESEC_TOKEN="$DESEC_FKE_SYSTEMS_ROOT"`.
+
+Select the authorized service suffix and ACME server once. Keep caller-supplied values; for a disposable exercise use staging and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/README.md#prepare-test-client-trust):
+
+```bash
+export DNS_SUFFIX=lab.example.org
+export ACME_SERVER=https://acme-v02.api.letsencrypt.org/directory
+# Disposable tests instead:
+# export ACME_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory
+: "${DESEC_TOKEN:?Supply the authorized deSEC token in the environment}"
+helm install desec-webhook oci://ghcr.io/pr0ton11/helm/cert-manager-desec-webhook \
+  --version 0.1.7 --namespace cert-manager --kube-context "$KUBE_CONTEXT" \
+  --wait=legacy --timeout=5m
+kubectl --context "$KUBE_CONTEXT" -n cert-manager create secret generic desec-token \
+  --from-file=token=<(printf %s "$DESEC_TOKEN")
+kubectl --context "$KUBE_CONTEXT" create -f - <<EOF
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-dns01
+spec:
+  acme:
+    server: $ACME_SERVER
+    privateKeySecretRef:
+      name: letsencrypt-dns01-account
+    solvers:
+      - selector:
+          dnsZones: ["$DNS_SUFFIX"]
+        dns01:
+          webhook:
+            groupName: acme.pr0ton11.github.com
+            solverName: desec
+            config:
+              apiKeySecretRef:
+                name: desec-token
+                key: token
+EOF
+kubectl --context "$KUBE_CONTEXT" wait clusterissuer/letsencrypt-dns01 \
+  --for=condition=Ready --timeout=2m
+```
+
+The [maintained upstream integration](https://github.com/pr0ton11/cert-manager-desec-webhook/tree/v0.1.7) owns challenge presentation, retries and cleanup. The chart grants access to the named credential Secret. The selector limits challenge selection, not the token's provider permissions. Keep other TXT values intact and use distinct run-owned names for tests.
+
+Continue at [Prepare an application certificate](#prepare-an-application-certificate). Registration Ready is not DNS-01 success; the first Certificate exercises the provider. On resumption inspect `helm list -n cert-manager --kube-context "$KUBE_CONTEXT"` and `kubectl get clusterissuer letsencrypt-dns01 --context "$KUBE_CONTEXT" -o yaml`; do not recreate the webhook or change the issuer's CA to retry a failure. Retain the selected issuer configuration and independent token custody. Runtime Secret deletion belongs after challenge cleanup.
+
+### united-domains
+
 Run this once in the workstation's Bash shell for a cluster with cert-manager already installed. An equivalent Kubernetes cluster can use this section without repeating Base provisioning. Supply `KUBE_CONTEXT`, Helm, kubectl, jq, curl, dig and OpenSSL 3, cluster-admin access, and the united-domains API key as `UNITED_DOMAINS_DNS` in the environment. Keep shell tracing off. The key must permit the selected DNS records; do not change its permissions here.
 
 This path uses the unmodified upstream [fabmade webhook](https://github.com/fabmade/cert-manager-webhook-ionos/tree/cert-manager-webhook-ionos-1.3.1) with united-domains' compatible DNS API. Its chart grants the webhook cluster-wide Secret read access. Install it only in a cluster where that grant is approved. DNS-01 needs outbound HTTPS and DNS, not public inbound port 80 or 443. Application admission remains a separate firewall/ingress decision.
@@ -211,8 +262,8 @@ Start in the calling package's workstation shell after its namespace and connect
 Before first issuance, inspect the challenge name at the authoritative DNS servers. Require no unrelated TXT value or competing issuance for this name:
 
 ```bash
-DNS_ZONE=$(kubectl --context "$KUBE_CONTEXT" get clusterissuer letsencrypt-dns01 \
-  -o jsonpath='{.spec.acme.solvers[0].dns01.webhook.config.zoneName}')
+DNS_ZONE=$(dig "$TLS_HOST" SOA +noall +answer +authority | awk '$4 == "SOA" {print $1; exit}')
+test -n "$DNS_ZONE"
 for server in $(dig +short "$DNS_ZONE" NS); do
   dig @"$server" "_acme-challenge.$TLS_HOST" TXT +norecurse +noall +comments +answer
 done
@@ -263,7 +314,7 @@ openssl s_client -connect "$TLS_HOST:443" -servername "$TLS_HOST" \
   openssl x509 -noout -serial -dates
 ```
 
-Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Require successful chain/hostname verification and the endpoint serial matching `NEW_SERIAL`, then repeat the package's useful HTTPS acceptance. Traefik adopts the ingress Secrets without application restarts. Restic terminates TLS in Nginx; follow its [renewal behavior](https://github.com/bartlapp/bartl-restic/blob/main/README.md#certificate-renewal) and allow its automatic endpoint re-admission to finish. Do not force a restart to make this check pass. A deliberately stopped application must remain stopped; check its current runtime intent and owned Pods during renewal, then test adoption after an explicit ordinary start.
+Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Require successful chain/hostname verification and the endpoint serial matching `NEW_SERIAL`, then repeat useful HTTPS acceptance. Traefik adopts the ingress Secrets without application restarts, including Restic's native authenticated backend. Do not force a restart to make this check pass. A deliberately stopped application must remain stopped; check its current runtime intent and owned Pods during renewal, then test useful service after an explicit ordinary start.
 
 Confirm challenge cleanup at every authoritative server:
 

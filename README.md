@@ -93,7 +93,7 @@ Both paths retain the VM identity, IPv4 API endpoint and SSH access, then hand o
 
 ## Install K3s
 
-After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Applications consume configured TLS Secrets. For separate issuance and renewal, use [DNS-01 with united-domains](docs/k3s.md#prepare-dns-01-issuance), then [prepare each application certificate](docs/k3s.md#prepare-an-application-certificate). Independently supplied certificates remain supported.
+After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Applications consume configured TLS Secrets. Prepare separate [DNS-01 issuance](docs/k3s.md#prepare-dns-01-issuance) with the maintained upstream integration for deSEC or united-domains, then [each application certificate](docs/k3s.md#prepare-an-application-certificate). Independently supplied certificates remain supported.
 
 ## Work with an existing cluster
 
