@@ -58,6 +58,16 @@ assert.match(common, /externalTrafficPolicy: Local/);
 assert.match(common, /KUBE-ROUTER-FORWARD/);
 assert.match(common, /sudo -n cat \/etc\/rancher\/k3s\/k3s\.yaml/);
 assert.match(common, /observed\.api\.endpoint/);
+for (const anchor of ['prepare-dns-01-issuance', 'prepare-an-application-certificate', 'check-renewal-and-endpoint-adoption']) {
+  assert.ok(headings(common).has(anchor), `Missing certificate handoff ${anchor}`);
+}
+assert.match(common, /https:\/\/dnsapi\.united-domains\.de\/dns\/v1/);
+assert.match(common, /--repo https:\/\/fabmade\.github\.io\/cert-manager-webhook-ionos --version 1\.3\.1/);
+assert.match(common, /--from-file=IONOS_PUBLIC_PREFIX=<\(printf %s "\$\{UNITED_DOMAINS_DNS%%\.\*\}"\)/);
+assert.match(common, /--from-file=IONOS_SECRET=<\(printf %s "\$\{UNITED_DOMAINS_DNS#\*\.\}"\)/);
+assert.match(common, /cmctl renew "\$TLS_SECRET"/);
+assert.match(common, /-verify_hostname "\$TLS_HOST" -verify_return_error/);
+assert.doesNotMatch(common, /tlsManaged|tls\.managed|tls\.acmeServer/);
 const proxmox = read('docs/proxmox.md');
 assert.match(proxmox, /imageSHA512/);
 assert.match(proxmox, /sha512sum -c -/);
