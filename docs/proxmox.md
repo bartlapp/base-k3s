@@ -231,7 +231,6 @@ export OBSERVED
 OBSERVED=$(jq -ce --argjson vmid "$REQUESTED_VMID" '{vmid: $vmid, name: .name,
   smbiosUUID: (.smbios1 | capture("(?:^|,)uuid=(?<uuid>[0-9A-Fa-f-]+)(?:,|$)").uuid)}' <<< "$CREATED")
 yq -i '.vms[strenv(VM_ID)].observed = (strenv(OBSERVED) | from_json)' "$VALUES"
-git -C "$BASE_REPO" rev-parse HEAD > "$CLUSTER_WORK_DIR/source-revision"
 ```
 
 If creation or recording is interrupted, inspect the native VM and the retained result before continuing. Never create a second VM to hide an uncertain first result. The selected VMID is not sufficient proof that a later VM occupying that ID is ours; retain and compare its UUID.

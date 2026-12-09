@@ -152,7 +152,6 @@ yq -i '.vms[strenv(VM_ID)].observed = (strenv(OBSERVED) | from_json) |
   .clusters[strenv(CLUSTER_ID)].observed.api.endpoint =
     ("https://" + .vms[strenv(VM_ID)].observed.primaryIPv4.address + ":6443") |
   .clusters[strenv(CLUSTER_ID)].observed.firewalls.admin.attachedVms = [strenv(VM_ID)]' "$VALUES"
-git -C "$BASE_REPO" rev-parse HEAD > "$CLUSTER_WORK_DIR/source-revision"
 yq '.vms[strenv(VM_ID)].observed' "$VALUES"
 ```
 
