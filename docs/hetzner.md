@@ -99,6 +99,7 @@ Select the SSH key to install on the VM and its matching local private key:
 hcloud ssh-key list
 export SSH_KEY_NAME=acme-admin
 export SSH_IDENTITY_FILE="$HOME/.ssh/acme-admin"
+export SSH_PUBLIC_KEY_FILE="$SSH_IDENTITY_FILE.pub"
 ```
 
 Confirm that the fingerprints match:
@@ -208,6 +209,8 @@ test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s)" 
 ```
 
 Require the recorded Debian 13 amd64 server, its expected address and selected compute/disk capacity. The dedicated firewall must be attached to this VM, with TCP 22/6443 restricted to the authorized administrator IPv4/32 and TCP 80/443 public in this profile. No other attached rule may expose the API. Confirm outbound DNS and HTTPS access for Debian packages, the pinned K3s installer, image registries and charts. Application-specific dependencies may need additional egress. Node-local disk capacity must cover the selected applications, image downloads and reconstruction staging; this VM provides no replicated storage or host-loss persistence.
+
+Retain the verified public identity and trust through [Retain verified guest SSH inputs](../README.md#retain-verified-guest-ssh-inputs), using `export SSH_USER=root SSH_KNOWN_HOSTS_FILE="$CLUSTER_WORK_DIR/known_hosts-$ID"`. Complete its reload and hostname check before K3s. Supply the approved public key at `SSH_PUBLIC_KEY_FILE`; do not create a replacement identity.
 
 ## Continue with K3s
 

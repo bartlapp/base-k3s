@@ -97,6 +97,68 @@ New VMs use `<customer>-cNn1` as their provider name, guest hostname and initial
 
 After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Applications consume configured TLS Secrets. Prepare separate [DNS-01 issuance](docs/k3s.md#prepare-dns-01-issuance) with the maintained upstream integration for deSEC or united-domains, then [each application certificate](docs/k3s.md#prepare-an-application-certificate). Independently supplied certificates remain supported.
 
+## Reconstruct working selectors
+
+For a fresh checkout, retain the reviewed root `.envrc` as executable delivery code and `installation.yaml` as configuration authority. Enter the root and wait for activation; public SSH/trust and per-shell Kubernetes configuration derive there. If cluster/base/deployment selectors were not retained, prepare them from the record below before using those directories. This creates only local selectors, not infrastructure. Do not ignore the root `.envrc` in Git.
+
+Select one recorded cluster; commands refuse existing selectors instead of overwriting local work:
+
+```bash
+set -euo pipefail
+export CLUSTER_ID=cluster-1
+yq -e '.clusters[strenv(CLUSTER_ID)] != null' "$VALUES" >/dev/null
+CLUSTER_DIRECTORY="$WORK_DIR/clusters/$CLUSTER_ID"
+test ! -L "$WORK_DIR/clusters" && test ! -L "$CLUSTER_DIRECTORY" || exit 1
+mkdir -p "$CLUSTER_DIRECTORY"
+test ! -e "$CLUSTER_DIRECTORY/.envrc" && test ! -L "$CLUSTER_DIRECTORY/.envrc" || exit 1
+printf 'source_env ../../.envrc\nload_cluster "${PWD##*/}"\n' > "$CLUSTER_DIRECTORY/.envrc"
+cat "$CLUSTER_DIRECTORY/.envrc"
+direnv allow "$CLUSTER_DIRECTORY"
+```
+
+For Base's supported self-managed single-node machine scope, derive the provider selector without assuming Hetzner:
+
+```bash
+export SELECTOR_VM SELECTOR_PROVIDER
+SELECTOR_VM=$(yq -er '.clusters[strenv(CLUSTER_ID)] | select(.management == "self-managed") |
+  .nodes | select(length == 1) | keys | .[0]' "$VALUES")
+SELECTOR_PROVIDER=$(yq -er '.vms[strenv(SELECTOR_VM)].provider' "$VALUES")
+SELECTOR_TYPE=$(yq -er '.providers[strenv(SELECTOR_PROVIDER)].type' "$VALUES")
+case "$SELECTOR_TYPE" in hetzner|proxmox) ;; *) printf 'No Base machine procedure for this provider\n' >&2; exit 1 ;; esac
+test ! -L "$CLUSTER_DIRECTORY/base" || exit 1
+mkdir -p "$CLUSTER_DIRECTORY/base"
+test ! -e "$CLUSTER_DIRECTORY/base/.envrc" && test ! -L "$CLUSTER_DIRECTORY/base/.envrc" || exit 1
+printf 'source_env ../.envrc\nload_%s\n' "$SELECTOR_TYPE" > "$CLUSTER_DIRECTORY/base/.envrc"
+cat "$CLUSTER_DIRECTORY/base/.envrc"
+direnv allow "$CLUSTER_DIRECTORY/base"
+```
+
+Skip machine scope for externally supplied/provider-managed cluster access. For each recorded application deployment, select its ID and derive the ordinary or nested replacement selector:
+
+```bash
+export DEPLOYMENT=forgejo
+export SELECTOR_CLUSTER SELECTOR_INSTANCE
+SELECTOR_CLUSTER=$(yq -er '.deployments[strenv(DEPLOYMENT)].cluster' "$VALUES")
+SELECTOR_INSTANCE=$(yq -er '.deployments[strenv(DEPLOYMENT)].instance' "$VALUES")
+test "$SELECTOR_CLUSTER" = "$CLUSTER_ID"
+SELECTOR_DIRECTORY="$CLUSTER_DIRECTORY/applications/$SELECTOR_INSTANCE"
+test ! -L "$CLUSTER_DIRECTORY/applications" && test ! -L "$SELECTOR_DIRECTORY" || exit 1
+SELECTOR_SOURCE=../../.envrc
+if [ "$DEPLOYMENT" != "$SELECTOR_INSTANCE" ]; then
+  test ! -L "$SELECTOR_DIRECTORY/deployments" || exit 1
+  SELECTOR_DIRECTORY="$SELECTOR_DIRECTORY/deployments/$DEPLOYMENT"
+  SELECTOR_SOURCE=../../../../.envrc
+fi
+test ! -L "$SELECTOR_DIRECTORY" || exit 1
+mkdir -p "$SELECTOR_DIRECTORY"
+test ! -e "$SELECTOR_DIRECTORY/.envrc" && test ! -L "$SELECTOR_DIRECTORY/.envrc" || exit 1
+printf 'source_env %s\nload_deployment %s\n' "$SELECTOR_SOURCE" "$DEPLOYMENT" > "$SELECTOR_DIRECTORY/.envrc"
+cat "$SELECTOR_DIRECTORY/.envrc"
+direnv allow "$SELECTOR_DIRECTORY"
+```
+
+Enter the selected directory at the next prompt. Verify its retained `KUBE_CONTEXT`, deployment and namespace before following the owning package. Keep generated selectors rebuildable or retain their reviewed code; their paths and selections must continue to derive from the inventory. No native file supplies missing configuration.
+
 ## Work with an existing cluster
 
 In a fresh Bash shell with direnv enabled, enter the prepared cluster directory:
@@ -147,22 +209,21 @@ The [workstation setup](https://github.com/bartlapp/bartl-app/blob/main/docs/ope
 export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"
 ```
 
-Set `credentials.passStore` to the installation's sibling pass-store directory name. For every participating cluster, retain its full `kubeconfig.context`, add an installation-relative `kubeconfig.profile`, and point `kubeconfig.credential.passEntry` at an encrypted `client.authentication.k8s.io/v1` `ExecCredential` JSON document. Without `profile`, that reference continues to mean a complete legacy kubeconfig. The observed API endpoint must match the profile's HTTPS server exactly. Profiles contain one context, one cluster with embedded public CA data, and one user with only `exec.command: pass`, `args: [show, <passEntry>]`, `apiVersion: client.authentication.k8s.io/v1` and `interactiveMode: Never` or `IfAvailable` (preserved unchanged). `Always` is unsupported because `pass show` does not require interactive stdin. Optional public namespace and `provideClusterInfo: false` are supported; embedded tokens, keys, file references, other exec commands and exec environment overrides are refused.
+Set `credentials.passStore` to the installation's sibling pass-store directory name. For every participating cluster, retain its full `kubeconfig.context`, `observed.api.endpoint`, inline `kubeconfig.access.certificateAuthorityData` (base64 PEM certificates), optional `access.namespace` and `access.interactiveMode` (`Never` by default, or `IfAvailable`), and `kubeconfig.credential.passEntry` naming encrypted `client.authentication.k8s.io/v1` `ExecCredential` JSON. `Always` is unsupported. Without `access` or `profile`, the reference continues to mean a complete legacy kubeconfig. Previously retained public `profile` files remain supported, but cannot coexist with inline `access`; new records retain public inputs directly in `installation.yaml`, not `access.yaml`.
 
-### Convert retained native access
+### Retain first or existing native access
 
-Start in the prepared cluster directory with the current Base `.envrc` installed at the installation root. Use an existing native kubeconfig containing a token or embedded client certificate/key; external credential plugins and credential file references are not conversion inputs. This conversion does not rotate or revoke the existing credentials. Choose a new protected entry and public profile path, and retain the old access until the new path works:
+Use this immediately after [first workstation access](docs/k3s.md#enable-workstation-access) for a new two-store installation, or to convert an existing native kubeconfig. Start in the prepared cluster directory with the current Base `.envrc` installed at the installation root. Initialize the caller's shell token above and prepare/select the approved encrypted sibling store through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#select-the-operating-identity) before inserting anything. Verify its existing recipients against the intended access grant; this procedure does not initialize a store, change recipients or rotate credentials. Use native access containing a token or embedded client certificate/key; external plugins and credential file references are not conversion inputs. Choose a new protected entry and keep the original until the new path works:
 
 ```bash
+set +x
 set -euo pipefail
 umask 077
 # Choose these once; SOURCE_KUBECONFIG must be the retained original, not the terminal's generated KUBECONFIG.
 SOURCE_KUBECONFIG="$CLUSTER_WORK_DIR/kubeconfig"
 export EXEC_ENTRY="clusters/$CLUSTER_ID/exec-credential"
-export PUBLIC_PROFILE="clusters/$CLUSTER_ID/base/access.yaml"
 test "$PASSWORD_STORE_DIR" != /dev/null
 test ! -e "$PASSWORD_STORE_DIR/$EXEC_ENTRY.gpg"
-test ! -e "$WORK_DIR/$PUBLIC_PROFILE"
 API_ENDPOINT=$(yq -er '.clusters[strenv(CLUSTER_ID)].observed.api.endpoint' "$VALUES")
 
 # Secret values flow only from the retained input through this pipe into pass.
@@ -179,26 +240,23 @@ kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$KUBE_CONTEXT" \
     {apiVersion:"client.authentication.k8s.io/v1",kind:"ExecCredential",status:.}' |
   pass insert --multiline "$EXEC_ENTRY"
 
-# Explicit projection writes only public connection data and the pass reference.
-mkdir -p "$(dirname "$WORK_DIR/$PUBLIC_PROFILE")"
-kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$KUBE_CONTEXT" \
+# Retain public CA/namespace choices directly in the authoritative record.
+export PUBLIC_ACCESS
+PUBLIC_ACCESS=$(kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$KUBE_CONTEXT" \
   config view --raw --minify -o json |
-  jq -e --arg context "$KUBE_CONTEXT" --arg endpoint "$API_ENDPOINT" --arg entry "$EXEC_ENTRY" '
-    .clusters[0].cluster as $cluster |
+  jq -ce --arg endpoint "$API_ENDPOINT" '
+    . as $config | .clusters[0].cluster as $cluster |
     select($cluster.server == $endpoint and
       ($cluster["certificate-authority-data"] | type == "string" and length > 0)) |
-    {apiVersion:"v1",kind:"Config",
-     clusters:[{name:$context,cluster:{server:$endpoint,
-       "certificate-authority-data":$cluster["certificate-authority-data"]}}],
-     contexts:[{name:$context,context:{cluster:$context,user:$context}}],
-     users:[{name:$context,user:{exec:{apiVersion:"client.authentication.k8s.io/v1",
-       command:"pass",args:["show",$entry],interactiveMode:"Never"}}}],
-     "current-context":$context}' > "$WORK_DIR/$PUBLIC_PROFILE"
-
+    {certificateAuthorityData:$cluster["certificate-authority-data"],interactiveMode:"Never"} +
+    (if $config.contexts[0].context.namespace then
+      {namespace:$config.contexts[0].context.namespace} else {} end)')
 yq -i '
-  .clusters[strenv(CLUSTER_ID)].kubeconfig.profile = strenv(PUBLIC_PROFILE) |
-  .clusters[strenv(CLUSTER_ID)].kubeconfig.credential.passEntry = strenv(EXEC_ENTRY)
+  .clusters[strenv(CLUSTER_ID)].kubeconfig.access = (strenv(PUBLIC_ACCESS) | from_json) |
+  del(.clusters[strenv(CLUSTER_ID)].kubeconfig.profile) |
+  .clusters[strenv(CLUSTER_ID)].kubeconfig.credential = {"passEntry":strenv(EXEC_ENTRY)}
 ' "$VALUES"
+unset PUBLIC_ACCESS
 direnv reload
 ```
 
@@ -216,7 +274,7 @@ kubens
 kubectl get nodes
 ```
 
-Require the intended cluster's nodes through the newly selected context. Only after useful access succeeds, retire old plaintext access and superseded encrypted entries under the installation's retention decision. Do not copy the generated terminal kubeconfig back into the installation profile.
+Require the intended cluster's nodes through the newly selected context. For new two-store provisioning, remove the now-unneeded first-access plaintext kubeconfig after this check (`rm -- "$SOURCE_KUBECONFIG"`); it is not a third authority. For existing access, retire the old plaintext file and superseded encrypted entries only under the installation's retention decision. Do not copy the generated terminal kubeconfig back into the installation.
 
 ### Selection, reload and failures
 
@@ -224,11 +282,62 @@ The root exposes every declared public profile in one writable, nonsecret `KUBEC
 
 The internal disabled-context name `__base_access_disabled__` is reserved and cannot be a retained cluster context.
 
-Each shell owns one disposable, writable public kubeconfig under `${TMPDIR:-/tmp}/base-k3s-<uid>/session-<BARTL_SHELL_SESSION>/`. The retained installation profiles and encrypted pass entries are the authoritative access inputs, not this generated working copy. Context and namespace survive subdirectory changes and unchanged reloads. Changing the installation or its projected public inputs resets selection. Exiting and re-entering the same unchanged installation in the same shell can retain selection; native direnv does not provide an exit callback to reset it.
+Each shell owns one disposable, writable public kubeconfig under `${TMPDIR:-/tmp}/base-k3s-<uid>/session-<BARTL_SHELL_SESSION>/`. The inline installation access inputs and encrypted pass entries are authoritative, not this generated working copy. Context and namespace survive subdirectory changes and unchanged reloads. Changing the installation or its projected public inputs resets selection. Exiting and re-entering the same unchanged installation in the same shell can retain selection; native direnv does not provide an exit callback to reset it.
 
 Later activations collect only same-user slots with a valid token, matching owner marker and known regular non-symlink files, and only when native `kill -0` confirms that the owner PID no longer exists. Live PIDs, permission failures, uncertain observations, unexpected contents and symlinks are left alone; age never authorizes removal. A reused PID conservatively delays collection, while the random nonce prevents a new shell from reusing its predecessor's selection. There is no shell-exit cleanup hook; temporary-directory cleanup can also remove these nonsecret working copies.
 
 On activation the loader validates every public profile and decrypts every referenced ExecCredential without printing or writing it. `PASSWORD_STORE_DIR` is bound explicitly to the installation's sibling store in each generated exec environment. A malformed record, invalid profile, missing pass/entry or denied decryption invalidates the shell's old access file, clears command metadata and publishes a disabled configuration with a visible error. A missing, invalid or no-longer-live caller token also disables profile access; `.envrc` never invents a replacement. It deliberately does not fail `.envrc`: direnv would otherwise restore the pre-installation Kubernetes target. Ordinary kubectl then fails locally on the missing named context, not against `localhost:8080`. Correct the input or unlock the inherited identity and run `direnv reload`; access is validated again. Other shells are unaffected. SSH remains independent: the selected installation's readable reviewed root `ssh.config` is exported as `BARTL_SSH_CONFIG` even when Kubernetes or pass validation fails, so existing-agent access does not require pass. If that file is absent, the variable is unset; there is no previous-installation SSH fallback.
+
+### Native SSH and public trust
+
+Retain public identities and verified host keys in `installation.yaml`, not only native files. `sshAccess.identities.<name>` contains `publicKey` and installation-relative `publicKeyFile`; optional `privateKeyFile` selects an independently retained local key. Omit it for an existing authorized SSH agent: native `IdentityFile` points to the generated public key with `IdentitiesOnly yes`. No key is created or copied.
+
+Each `sshAccess.endpoints.<name>` explicitly selects `owner: {kind: provider|vm, id: ...}`, `aliases`, `host`, `user`, optional `port`, `identity`, pinned `hostKeys`, installation-relative `configFile` and `knownHostsFile`. Keep guest aliases such as `c1n1` and `cluster-1-node1` on the same endpoint. Use `clusters/<cluster>/base/ssh.config` for guest configs so package procedures keep their normal `-F "$CLUSTER_WORK_DIR/ssh.config"` interface. Provider administration uses its explicitly selected endpoint/config, never guessed DNS.
+
+Activation derives public key files, pinned known_hosts, endpoint configs and installation-scoped VM bindings in root `ssh.config`, independently of pass decryption. Keep the workstation's explicitly reviewed Include and final alias fallback from the [native SSH setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh); `BARTL_SSH_CONFIG` selects this installation's root file. Provider endpoints are available only through their explicit native `-F` config, not global aliases. SSH therefore remains available when Kubernetes authentication is refused. Host trust is always `StrictHostKeyChecking yes`; use the provider procedure's verified observation before recording keys, never an unverified scan as approval.
+
+`certificateAuthorities.<name>` retains certificate-only PEM bundles and relative `files` destinations. `serviceAccess.<service>.ssh` retains `host`, `port`, `hostKeys`, `knownHostsFile` and optional single-key `publicKeyFile` for application SSH trust. Activation derives these public files without secret retrieval. Ignore generated paths in installation Git; deleting them and reloading must reconstruct the same native inputs. Retain the reviewed root `.envrc` as executable code; configuration and observed results belong in the record. Native files and derived selectors are rebuildable working copies, not another authority.
+
+### Retain verified guest SSH inputs
+
+After the provider's first-use identity review and successful SSH connection, retain its accepted key before continuing to K3s. From that cluster's `base/` directory, set `SSH_KNOWN_HOSTS_FILE` to the exact trust file just used and `SSH_USER` to the provider's root/debian account. `HOST`, `CLUSTER_ID` and `VM_ID` are the selected provider inputs; `SSH_PUBLIC_KEY_FILE` must contain the one approved administrator public key. For agent-only operation, supply only that key from the existing authorized agent, never every `ssh-add -L` entry. Choose an unused identity name, or verify its existing public key is identical:
+
+```bash
+set -euo pipefail
+export SSH_IDENTITY=administrator
+export HOST SSH_USER SSH_KNOWN_HOSTS_FILE
+export SSH_PUBLIC_KEY SSH_HOST_KEYS
+SSH_PUBLIC_KEY=$(cat "$SSH_PUBLIC_KEY_FILE")
+SSH_HOST_KEYS=$(ssh-keygen -F "$HOST" -f "$SSH_KNOWN_HOSTS_FILE" |
+  awk '!/^#/ && NF >= 3 {print $2 " " $3}' | jq -Rsc 'split("\n") | map(select(length > 0))')
+test "$(printf '%s' "$SSH_HOST_KEYS" | jq 'length')" -gt 0
+EXISTING_KEY=$(yq -r '.sshAccess.identities[strenv(SSH_IDENTITY)].publicKey // ""' "$VALUES")
+test -z "$EXISTING_KEY" || test "$EXISTING_KEY" = "$SSH_PUBLIC_KEY"
+export SSH_PRIVATE_KEY_FILE=
+if [ "$SSH_IDENTITY_FILE" != "$SSH_PUBLIC_KEY_FILE" ]; then
+  [[ "$SSH_IDENTITY_FILE" == /* ]] && test -f "$SSH_IDENTITY_FILE"
+  export SSH_PRIVATE_KEY_FILE="$SSH_IDENTITY_FILE"
+fi
+yq -e '.sshAccess.endpoints[strenv(VM_ID)] == null' "$VALUES" >/dev/null
+yq -i '
+  .sshAccess.identities[strenv(SSH_IDENTITY)] |= ((. // {}) + {
+    "publicKey":strenv(SSH_PUBLIC_KEY), "publicKeyFile":(.publicKeyFile // "administrator.pub")}) |
+  .sshAccess.endpoints[strenv(VM_ID)] = {
+    "owner":{"kind":"vm","id":strenv(VM_ID)},
+    "aliases":[(strenv(CLUSTER_ID) + "-node1"), ("c" + (strenv(CLUSTER_ID) | sub("^cluster-"; "")) + "n1")],
+    "host":strenv(HOST), "user":strenv(SSH_USER), "identity":strenv(SSH_IDENTITY),
+    "hostKeys":(strenv(SSH_HOST_KEYS) | from_json),
+    "configFile":("clusters/" + strenv(CLUSTER_ID) + "/base/ssh.config"),
+    "knownHostsFile":("clusters/" + strenv(CLUSTER_ID) + "/base/known_hosts")
+  }' "$VALUES"
+if [ -n "$SSH_PRIVATE_KEY_FILE" ]; then
+  yq -i '.sshAccess.identities[strenv(SSH_IDENTITY)].privateKeyFile = strenv(SSH_PRIVATE_KEY_FILE)' "$VALUES"
+fi
+unset SSH_PUBLIC_KEY SSH_HOST_KEYS SSH_PRIVATE_KEY_FILE
+direnv reload
+```
+
+At the next prompt, verify the generated `ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s` equals the retained VM name. The procedure retains only an existing absolute private-key reference when the initial native config used it; agent-only operation keeps its public-key selector. Never copy a private key into the installation. Ignore `administrator.pub`, root `ssh.config`, the recorded endpoint configs and known_hosts files in installation Git. Provider administration can use the same typed identity and a separate `owner: {kind: provider, id: ...}` endpoint: record its independently verified keys and exact host/user/aliases, then point the existing provider `credentials.file` at that generated native config.
 
 ## Follow Kubernetes events
 
@@ -265,6 +374,8 @@ Continue only with the procedure matching that recorded type:
 With Node.js 22, Bash, direnv and Mike Farah yq on `PATH`, run `node tests/context.mjs` from this checkout. It exercises real directory activation across Hetzner and Proxmox machine, external Kubernetes and application contexts, checks stale-field clearing and refusal boundaries, and contacts no provider or cluster.
 
 Run `node tests/docs.mjs` for Bash syntax, local links and the provider-free shared procedure. Run `node tests/proxmox.mjs` for image/record transformations, native VM command arguments, checksum failure, guest-policy rendering and scoped record removal. These isolated checks contact no infrastructure.
+
+Run `node tests/inventory.mjs` for native DNS01 issuer/webhook and PVC rendering from typed inventory, including refusal of absent selections. `tests/profiles.mjs` also exercises inline access, independent SSH projection with denied decryption, rebuildable service trust and a public CA bundle larger than a command-line argument.
 
 Run `node tests/naming.mjs` for both providers' customer-prefixed names, later cluster numbers, unchanged retained names, guest-hostname checks and the explicit K3s node-name argument. It executes the recipe transformations and stubbed hostname handoffs without infrastructure access.
 

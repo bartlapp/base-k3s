@@ -264,7 +264,8 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
     assert.equal(failed.KUBECONFIG, one.KUBECONFIG, label);
     assert.equal(failed.PASSWORD_STORE_DIR, '/dev/null', `${label}\n${first.diagnostics()}`);
     assert.equal(failed.KUBE_CONTEXT, undefined, label);
-    assert.equal(failed.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'), `${label}: SSH remains independent`);
+    assert.equal(failed.BARTL_SSH_CONFIG, label === 'malformed inventory' ? undefined : path.join(installation, 'ssh.config'),
+      `${label}: SSH remains independent of Kubernetes credentials, but inventory must parse`);
     if (label === 'denied decryption') {
       const ssh = spawnSync('ssh', ['-F', failed.BARTL_SSH_CONFIG, '-G', 'c1n1'], {
         env: { ...environment, ...failed }, encoding: 'utf8' });
@@ -319,6 +320,87 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal(await fs.readFile(personal, 'utf8'), personalBeforeTamper, 'cache symlink target is not changed');
   assert.ok((await fs.lstat(disabledPath)).isSymbolicLink());
   await fs.rm(disabledPath);
+  // Fresh-checkout inventory inputs: no retained access.yaml or SSH trust files.
+  for (const id of ['a', 'b']) {
+    delete record.clusters[id].kubeconfig.profile;
+    record.clusters[id].kubeconfig.access = { certificateAuthorityData: publicCA,
+      namespace: id === 'a' ? 'application' : 'backup', interactiveMode: id === 'a' ? 'Never' : 'IfAvailable' };
+    await fs.rm(path.join(installation, `${id}.json`));
+  }
+  record.sshAccess = { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'administrator.pub' } },
+    endpoints: { guest: { owner: { kind: 'vm', id: 'guest' }, aliases: ['c1n1', 'a-node1'],
+      host: '192.0.2.10', user: 'debian', identity: 'admin', hostKeys: ['ssh-ed25519 AAAA fixture'],
+      configFile: 'clusters/a/base/ssh.config', knownHostsFile: 'clusters/a/base/known_hosts' } } };
+  record.certificateAuthorities = { repository: { certificates: Buffer.from(publicCA, 'base64').toString().repeat(400),
+    files: ['applications/app/repository/ca.crt', 'applications/other/repository/ca.crt'] } };
+  record.serviceAccess = { app: { ssh: { host: 'git.example.invalid', port: 2222,
+    hostKeys: ['ssh-ed25519 AAAA fixture'], knownHostsFile: 'applications/app/protected/ssh_known_hosts',
+    publicKeyFile: 'applications/app/protected/ssh_host.pub' } } };
+  assert.ok(Buffer.byteLength(JSON.stringify(record)) > 200000, 'realistic CA bundle exceeds a single native argument limit');
+  await writeRecord();
+  await first.enter(installation);
+  await second.run('direnv reload; eval "$(direnv export bash)"');
+  await first.run('kubectx sample-production-a >/dev/null; kubens -f first-inline >/dev/null');
+  await second.run('kubectx sample-production-b >/dev/null; kubens -f second-inline >/dev/null');
+  await first.run('direnv reload; eval "$(direnv export bash)"');
+  assert.equal((await config(one.KUBECONFIG))['current-context'], 'sample-production-a');
+  assert.equal((await config(two.KUBECONFIG))['current-context'], 'sample-production-b');
+  assert.equal((await config(one.KUBECONFIG)).contexts.find(c => c.name.endsWith('-a')).context.namespace, 'first-inline');
+  const nativeSSH = command('env', [`BARTL_SSH_CONFIG=${path.join(installation, 'ssh.config')}`, 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']);
+  assert.match(nativeSSH, /hostname 192.0.2.10/);
+  assert.match(nativeSSH, /stricthostkeychecking true/);
+  assert.match(nativeSSH, /hostkeyalgorithms ssh-ed25519/);
+  assert.match(nativeSSH, /identityfile .*administrator.pub/);
+  assert.doesNotMatch(command('env', ['-u', 'BARTL_SSH_CONFIG', 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']), /hostname 192.0.2.10/);
+  assert.equal(await fs.readFile(path.join(installation, 'applications/app/repository/ca.crt'), 'utf8'),
+    await fs.readFile(path.join(installation, 'applications/other/repository/ca.crt'), 'utf8'));
+  assert.match(await fs.readFile(path.join(installation, 'applications/app/protected/ssh_known_hosts'), 'utf8'), /^\[git.example.invalid\]:2222 ssh-ed25519 /);
+  await fs.writeFile(path.join(temporary, 'deny'), '');
+  const deniedInline = await first.run('direnv reload; eval "$(direnv export bash)"');
+  assert.deepEqual((await config(deniedInline.KUBECONFIG)).contexts, []);
+  assert.equal(deniedInline.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'));
+  assert.match(command('env', [`BARTL_SSH_CONFIG=${deniedInline.BARTL_SSH_CONFIG}`, 'ssh', '-G', '-F', deniedInline.BARTL_SSH_CONFIG, 'c1n1']), /hostname 192.0.2.10/);
+  await fs.rm(path.join(temporary, 'deny'));
+  await fs.rm(path.join(installation, 'administrator.pub'));
+  await fs.rm(path.join(installation, 'clusters/a/base/ssh.config'));
+  await fs.rm(path.join(installation, 'clusters/a/base/known_hosts'));
+  await first.run('direnv reload; eval "$(direnv export bash)"');
+  assert.match(command('ssh', ['-G', '-F', path.join(installation, 'clusters/a/base/ssh.config'), 'a-node1']), /hostname 192.0.2.10/);
+  for (const invalidAccess of [
+    { ...record.clusters.a.kubeconfig.access, namespace: false },
+    { ...record.clusters.a.kubeconfig.access, interactiveMode: null },
+    { ...record.clusters.a.kubeconfig.access, token: 'FORBIDDEN-EMBEDDED' },
+  ]) {
+    const saved = record.clusters.a.kubeconfig.access;
+    record.clusters.a.kubeconfig.access = invalidAccess;
+    await writeRecord();
+    const refused = await first.run('direnv reload; eval "$(direnv export bash)"');
+    assert.deepEqual((await config(refused.KUBECONFIG)).contexts, [], 'invalid inline access fails closed');
+    assert.equal(refused.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'), 'SSH survives invalid Kubernetes inputs');
+    record.clusters.a.kubeconfig.access = saved;
+  }
+  const savedSSH = record.sshAccess;
+  delete record.sshAccess;
+  await writeRecord();
+  await first.run('direnv reload; eval "$(direnv export bash)"');
+  assert.doesNotMatch(command('env', [`BARTL_SSH_CONFIG=${path.join(installation, 'ssh.config')}`, 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']),
+    /hostname 192.0.2.10/, 'removing inventory bindings cannot revive generated SSH aliases as legacy access');
+  record.sshAccess = savedSSH;
+  record.sshAccess.endpoints.guest.aliases = 'c1n1';
+  await writeRecord();
+  const invalidSSH = await first.run('direnv reload; eval "$(direnv export bash)"');
+  assert.equal(invalidSSH.BARTL_SSH_CONFIG, undefined, 'malformed alias collection cannot expose SSH bindings');
+  record.sshAccess.endpoints.guest.aliases = ['c1n1', 'a-node1'];
+  await writeRecord();
+  await first.run('direnv reload; eval "$(direnv export bash)"');
+  const generatedIdentity = path.join(installation, 'administrator.pub');
+  const protectedBefore = await fs.readFile(personal, 'utf8');
+  await fs.rm(generatedIdentity);
+  await fs.symlink(personal, generatedIdentity);
+  const refusedSSH = await first.run('direnv reload; eval "$(direnv export bash)"');
+  assert.equal(refusedSSH.BARTL_SSH_CONFIG, undefined, 'unsafe output cannot expose stale root SSH');
+  assert.equal(await fs.readFile(personal, 'utf8'), protectedBefore, 'public projection must not follow symlink output');
+  await fs.rm(generatedIdentity);
   const outside = await first.enter(temporary);
   assert.equal(outside.KUBECONFIG, personal);
   assert.equal(outside.PASSWORD_STORE_DIR, '/personal/store');

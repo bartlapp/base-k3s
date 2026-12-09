@@ -64,8 +64,12 @@ assert.match(firstAccess, /export KUBECONFIG="\$RETAINED_KUBECONFIG"/,
   'Legacy bootstrap must explicitly select new retained access even in a mixed-profile installation');
 assert.match(firstAccess, /> "\$RETAINED_KUBECONFIG\.new"/,
   'First-access credentials must not overwrite the generated public working config');
-assert.match(firstAccess, /cd "\$\(dirname "\$RETAINED_KUBECONFIG"\)"/,
-  'Optional profile conversion must hand back to the prepared base directory');
+assert.match(firstAccess, /ACCESS_CLUSTER_DIRECTORY="\$WORK_DIR\/clusters\/\$CLUSTER_ID"/,
+  'Preserve the selected cluster before root activation clears command metadata');
+assert.match(firstAccess, /cd "\$ACCESS_CLUSTER_DIRECTORY"/,
+  'Two-store first access must hand back to the preserved cluster scope');
+assert.match(firstAccess, /#retain-first-or-existing-native-access/,
+  'Fresh two-store provisioning must retain inline access before the common installation continues');
 for (const anchor of ['prepare-dns-01-issuance', 'prepare-an-application-certificate', 'check-renewal-and-endpoint-adoption']) {
   assert.ok(headings(common).has(anchor), `Missing certificate handoff ${anchor}`);
 }

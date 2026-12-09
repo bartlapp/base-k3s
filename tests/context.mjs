@@ -86,7 +86,33 @@ try {
   assert.equal(environment.PVE_NODE, 'pve-example');
   assert.equal(environment.PVE_SSH_HOST, 'pve-lab');
   assert.equal(environment.PVE_SSH_CONFIG, '/independently retained/ssh/config');
+  record.providers.proxmox.credentials.file = 'proxmox-admin.config';
+  record.sshAccess = { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'proxmox.pub' } },
+    endpoints: { provider: { owner: { kind: 'provider', id: 'proxmox' }, aliases: ['pve-lab'],
+      host: '192.0.2.1', user: 'root', identity: 'admin', hostKeys: ['ssh-ed25519 AAAA fixture'],
+      configFile: 'proxmox-admin.config', knownHostsFile: 'proxmox-known_hosts' } } };
+  await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
+  assert.equal(command('direnv', ['exec', proxmoxBase, 'bash', '-c', 'printf %s "$PVE_SSH_CONFIG"'], proxmoxBase),
+    path.join(installation, 'proxmox-admin.config'), 'relative provider config relocates with the installation');
+  enter(proxmoxBase);
+  const providerConfig = await fs.readFile(path.join(installation, 'proxmox-admin.config'), 'utf8');
+  enter(installation);
+  record.sshAccess.identities.admin.publicKeyFile = '.envrc';
+  await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
+  enter(proxmoxBase);
+  assert.equal(environment.CLUSTER_ID, 'p', 'disabled provider access is published without failing direnv and rolling back selection');
+  for (const key of ['PVE_NODE', 'PVE_SSH_HOST', 'PVE_SSH_CONFIG', 'VMID']) assert.equal(environment[key], undefined,
+    'failed public projection cannot re-export stale provider access or restore prior direnv state');
+  assert.equal(await fs.readFile(path.join(installation, 'proxmox-admin.config'), 'utf8'), providerConfig);
+  enter(installation);
+  record.sshAccess.identities.admin.publicKeyFile = 'proxmox.pub';
+  record.providers.proxmox.credentials.file = '/independently retained/ssh/config';
+  await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
+  enter(proxmoxBase);
   assert.equal(environment.VMID, '101'); // Never use desired configuration.vmid for actual identity.
+  const detour = command('direnv', ['exec', p, 'bash', '-c',
+    'set -euo pipefail; ACCESS_CLUSTER_DIRECTORY="$WORK_DIR/clusters/$CLUSTER_ID"; cd "$WORK_DIR"; eval "$(direnv export bash)"; test -z "${CLUSTER_ID:-}"; cd "$ACCESS_CLUSTER_DIRECTORY"; printf "%s" "$PWD"'], p);
+  assert.equal(detour, p, 'saved cluster path survives installation-root activation during first-access retention');
   for (const key of ['ID', 'IPV4_ID', 'IPV6_ID', 'FIREWALL_ID', 'LOCATION', 'SERVER_TYPE']) assert.equal(environment[key], undefined, key);
   enter(p); noMachine();
   enter(desiredBase);

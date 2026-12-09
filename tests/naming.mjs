@@ -68,13 +68,24 @@ try {
       assert.equal(result.status === 0, hostname === env.VM_NAME, `${provider}: hostname handoff`);
     }
   }
-  const bootstrap = read('docs/k3s.md').match(/INSTALL_K3S_VERSION=[^\n]*\\\n[^\n]*/)?.[0];
+  const common = read('docs/k3s.md');
+  const profile = [...common.matchAll(/^```bash\n([\s\S]*?)^```/gm)]
+    .map(match => match[1]).find(source => source.includes("export K3S_VERSION="));
+  assert.ok(profile, 'Missing retained K3s profile selection');
+  fs.writeFileSync(values, JSON.stringify({ clusters: { 'cluster-1': { configuration: { distribution: 'k3s' } } } }));
+  const selected = execute(profile);
+  assert.equal(selected.status, 0, selected.stderr);
+  const configuration = record().clusters['cluster-1'].configuration;
+  assert.equal(configuration.version, 'v1.36.5+k3s1');
+  const bootstrap = common.match(/^INSTALL_K3S_VERSION=[^\n]*\\\n(?:[^\n]*\\\n)*[^\n]+/m)?.[0];
   assert.ok(bootstrap, 'Missing native K3s install command');
+  env.K3S_VERSION = configuration.version;
   env.GUEST_HOSTNAME = 'acme-c12n1';
-  const result = execute(`hostname() { printf '%s\\n' "$GUEST_HOSTNAME"; }\nsh() { printf '%s\\n' "$@"; }\n${bootstrap}`);
+  const result = execute(`hostname() { printf '%s\\n' "$GUEST_HOSTNAME"; }\nsh() { printf '%s\\n' "$INSTALL_K3S_VERSION" "$@"; }\n${bootstrap}`);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(result.stdout.trim().split('\n'), ['./k3s-install.sh', 'server',
-    '--node-name', 'acme-c12n1', '--write-kubeconfig-mode=600', '--tls-san', '192.0.2.10']);
+  assert.deepEqual(result.stdout.trim().split('\n'), [configuration.version, './k3s-install.sh', 'server',
+    '--node-name', 'acme-c12n1', '--write-kubeconfig-mode=600', '--tls-san', '192.0.2.10',
+    '--cluster-cidr', configuration.clusterCIDR, '--service-cidr', configuration.serviceCIDR]);
   console.log('PASS: both provider naming recipes, stable numbered clusters, retained legacy names, guest hostname checks and explicit K3s node identity; no infrastructure calls.');
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
