@@ -58,6 +58,13 @@ assert.match(common, /externalTrafficPolicy: Local/);
 assert.match(common, /KUBE-ROUTER-FORWARD/);
 assert.match(common, /sudo -n cat \/etc\/rancher\/k3s\/k3s\.yaml/);
 assert.match(common, /observed\.api\.endpoint/);
+const firstAccess = common.slice(common.indexOf('## Enable workstation access'), common.indexOf('## Install certificate management'));
+assert.match(firstAccess, /export KUBECONFIG="\$RETAINED_KUBECONFIG"/,
+  'Legacy bootstrap must explicitly select new retained access even in a mixed-profile installation');
+assert.match(firstAccess, /> "\$RETAINED_KUBECONFIG\.new"/,
+  'First-access credentials must not overwrite the generated public working config');
+assert.match(firstAccess, /cd "\$\(dirname "\$RETAINED_KUBECONFIG"\)"/,
+  'Optional profile conversion must hand back to the prepared base directory');
 for (const anchor of ['prepare-dns-01-issuance', 'prepare-an-application-certificate', 'check-renewal-and-endpoint-adoption']) {
   assert.ok(headings(common).has(anchor), `Missing certificate handoff ${anchor}`);
 }

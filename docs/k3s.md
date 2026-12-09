@@ -67,16 +67,29 @@ Require K3s to be active. The block returns to the workstation automatically. On
 
 ## Enable workstation access
 
-On the workstation, retrieve the new cluster's kubeconfig. It grants cluster-admin access; keep it private. The temporary file becomes the active kubeconfig only after configuration succeeds:
+On the workstation, retrieve the new cluster's legacy kubeconfig. It grants cluster-admin access; keep it private. This first-access procedure is not a profile-mode refresh: never write native secret-bearing configuration into the generated terminal `KUBECONFIG`. The retained file becomes usable only after configuration succeeds:
 
 ```bash
-mkdir -p "$(dirname "$KUBECONFIG")"
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; then cat /etc/rancher/k3s/k3s.yaml; else sudo -n cat /etc/rancher/k3s/k3s.yaml; fi' > "$KUBECONFIG.new"
-KUBECONFIG="$KUBECONFIG.new" kubectl config set-cluster default --server="$API_ENDPOINT"
-KUBECONFIG="$KUBECONFIG.new" kubectl config rename-context default "$KUBE_CONTEXT"
-mv "$KUBECONFIG.new" "$KUBECONFIG"
-kubectl --context "$KUBE_CONTEXT" get --raw='/readyz'
+yq -e '.clusters[strenv(CLUSTER_ID)].kubeconfig.profile == null' "$VALUES" >/dev/null
+RETAINED_KUBECONFIG="$CLUSTER_WORK_DIR/kubeconfig"
+mkdir -p "$(dirname "$RETAINED_KUBECONFIG")"
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; then cat /etc/rancher/k3s/k3s.yaml; else sudo -n cat /etc/rancher/k3s/k3s.yaml; fi' > "$RETAINED_KUBECONFIG.new"
+KUBECONFIG="$RETAINED_KUBECONFIG.new" kubectl config set-cluster default --server="$API_ENDPOINT"
+KUBECONFIG="$RETAINED_KUBECONFIG.new" kubectl config rename-context default "$KUBE_CONTEXT"
+mv "$RETAINED_KUBECONFIG.new" "$RETAINED_KUBECONFIG"
+export KUBECONFIG="$RETAINED_KUBECONFIG"
+kubectl --kubeconfig "$RETAINED_KUBECONFIG" --context "$KUBE_CONTEXT" get --raw='/readyz'
 ```
+
+The export selects this new cluster's retained file for the following bootstrap sections in the same shell and prepared `base/` directory, even if the installation's generated public-profile config contains only older clusters. If direnv reloads before you finish legacy bootstrap, repeat `export KUBECONFIG="$RETAINED_KUBECONFIG"` before continuing.
+
+For encrypted native exec access without a plaintext credential cache, continue with [Enable public Kubernetes profiles](../README.md#enable-public-kubernetes-profiles). That optional conversion owns the protected ExecCredential and public profile; retain those instead of the legacy full kubeconfig after successful migration. After completing it, return to this cluster's prepared base directory:
+
+```bash
+cd "$(dirname "$RETAINED_KUBECONFIG")"
+```
+
+Continue at the next prompt with the profile-mode `KUBECONFIG` and reloaded cluster metadata, then install certificate management below.
 
 ## Install certificate management
 
