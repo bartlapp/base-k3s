@@ -34,7 +34,7 @@ Require UID 0, the selected node name and the supported Proxmox version. A succe
 
 ## Select the image and define the VM
 
-Choose unused installation-local VM/cluster identifiers, an existing provider entry and the machine/network inputs. The examples describe a routed LAN; size RAM/disk for the workload and capture/restore headroom.
+Choose an unused `cluster-N` key and installation-local VM identifier, an existing provider entry and the machine/network inputs. Follow the [new-VM naming convention](../README.md#choose-the-provider); the examples describe a routed LAN. Size RAM/disk for the workload and capture/restore headroom.
 
 ```bash
 export NEW_CLUSTER_ID=cluster-1
@@ -61,6 +61,7 @@ Compare the displayed fingerprint with the approved administrator identity. For 
 Resolve Debian's current official genericcloud amd64 image once, retaining its dated URL and upstream SHA-512. This metadata is obtained through verified official HTTPS; it is not a claim of detached-signature verification. Resumption uses the retained image, not `latest` again.
 
 ```bash
+[[ "$NEW_CLUSTER_ID" =~ ^cluster-([1-9][0-9]*)$ ]]
 IMAGE_SELECTION=$(curl --fail --silent --show-error --proto '=https' \
   https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.json |
   jq -ce '[.items[] | select(.kind == "Upload" and
@@ -83,7 +84,7 @@ yq -i '
   .vms[strenv(NEW_VM_ID)] = {
     "provider": strenv(CLUSTER_PROVIDER), "ownership": "managed",
     "configuration": {
-      "name": (strenv(INSTALLATION_ID) + "-" + strenv(NEW_CLUSTER_ID)),
+      "name": (strenv(CUSTOMER_ID) + "-c" + (strenv(NEW_CLUSTER_ID) | sub("^cluster-"; "")) + "n1"),
       "image": strenv(IMAGE), "imageSHA512": strenv(IMAGE_SHA512),
       "vmid": env(NEW_VMID), "cores": env(VM_CORES), "memoryMiB": env(VM_MEMORY_MIB),
       "diskGiB": env(VM_DISK_GIB), "storage": strenv(VM_STORAGE), "bridge": strenv(VM_BRIDGE),
@@ -316,9 +317,10 @@ An empty `errors` list with only the Proxmox-generated deprecated string `user` 
 ```bash
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
   'cat /etc/os-release; uname -m; sudo -n id -u'
+test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
 ```
 
-Require Debian 13, `x86_64` and UID `0` from sudo. A failed sudo command blocks K3s installation.
+Require Debian 13, `x86_64`, UID `0` from sudo and the recorded VM name as the guest hostname. A failed check blocks K3s installation.
 
 ### Guest network and egress
 

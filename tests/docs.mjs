@@ -56,6 +56,7 @@ assert.match(common, /v1\.36\.5\+k3s1/);
 assert.match(common, /v1\.21\.3/);
 assert.match(common, /externalTrafficPolicy: Local/);
 assert.match(common, /KUBE-ROUTER-FORWARD/);
+assert.match(common, /--node-name "\$\(hostname -s\)"/);
 assert.match(common, /sudo -n cat \/etc\/rancher\/k3s\/k3s\.yaml/);
 assert.match(common, /observed\.api\.endpoint/);
 const firstAccess = common.slice(common.indexOf('## Enable workstation access'), common.indexOf('## Install certificate management'));

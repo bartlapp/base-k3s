@@ -41,7 +41,7 @@ const env = { PATH: `${bin}:${process.env.PATH}`, HOME: temporary,
   ALLOWED_IPV4_CIDRS: '["192.168.178.0/24","10.10.10.0/24"]',
   IMAGE_METADATA: JSON.stringify(metadata), VM_ID: 'vm-1', CLUSTER_ID: 'cluster-1',
   PVE_SSH_CONFIG: '/independent path/config', PVE_SSH_HOST: 'pve-example',
-  LIVE_JSON: JSON.stringify({ name: 'example-cluster-1', smbios1: `uuid=${uuid}` }),
+  LIVE_JSON: JSON.stringify({ name: 'acme-c1n1', smbios1: `uuid=${uuid}` }),
   COMMAND_LOG: path.join(temporary, 'commands.jsonl'),
 };
 function execute(source, args = []) {
@@ -80,6 +80,7 @@ try {
   let record = readRecord();
   assert.deepEqual(record.services, initial.services);
   assert.deepEqual(record.providers, initial.providers);
+  assert.equal(record.vms['vm-1'].configuration.name, 'acme-c1n1');
   assert.equal(record.vms['vm-1'].configuration.imageSHA512, digest.toString('hex'));
   assert.equal(record.vms['vm-1'].configuration.vmid, 100);
   assert.equal(record.vms['vm-1'].configuration.ipv4CIDR, '10.10.10.10/24');
@@ -96,6 +97,7 @@ try {
   assert.deepEqual(extended.vms['vm-1'], record.vms['vm-1']);
   assert.deepEqual(extended.clusters['cluster-1'], record.clusters['cluster-1']);
   assert.equal(extended.vms['vm-2'].configuration.vmid, 101);
+  assert.equal(extended.vms['vm-2'].configuration.name, 'acme-c2n1');
   env.NEW_CLUSTER_ID = 'cluster-1';
   env.NEW_VM_ID = 'vm-1';
   env.NEW_VMID = '100';
@@ -103,13 +105,13 @@ try {
   env.PVE_RUN = path.join(temporary, 'host staging');
   env.CLUSTER_WORK_DIR = path.join(installation, 'clusters/cluster-1/base');
   env.REQUESTED_VMID = '100';
-  Object.assign(env, {PVE_NODE:'pve-example', VM_NAME:'example-cluster-1',
+  Object.assign(env, {PVE_NODE:'pve-example', VM_NAME:record.vms['vm-1'].configuration.name,
     CORES:'4', MEMORY:'10240', DISK:'200', STORAGE:'local-zfs', BRIDGE:'vmbr0',
     IP_CIDR:'10.10.10.10/24', GATEWAY:'10.10.10.1', DNS:'192.168.178.1'});
   fs.mkdirSync(env.PVE_RUN);
   result = execute(creation);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(commands(), [['create', '100', '--name', 'example-cluster-1', '--ostype', 'l26',
+  assert.deepEqual(commands(), [['create', '100', '--name', 'acme-c1n1', '--ostype', 'l26',
     '--cpu', 'host', '--cores', '4', '--memory', '10240', '--balloon', '0', '--net0',
     'virtio,bridge=vmbr0', '--scsihw', 'virtio-scsi-pci', '--serial0', 'socket', '--vga', 'serial0', '--onboot', '0']]);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(env.PVE_RUN, 'created.json'), 'utf8')),
@@ -125,7 +127,7 @@ try {
   assert.equal(result.status, 0, result.stderr);
   record = readRecord();
   assert.deepEqual(record.vms['vm-1'].observed,
-    { vmid: 100, name: 'example-cluster-1', smbiosUUID: uuid });
+    { vmid: 100, name: 'acme-c1n1', smbiosUUID: uuid });
 
   fs.unlinkSync(env.COMMAND_LOG);
   const config = record.vms['vm-1'].configuration;
@@ -171,6 +173,7 @@ try {
   stub('cat', 'if [ "$1" = /etc/os-release ]; then printf "PRETTY_NAME=%s\\n" "${OS_NAME:-Debian 13}"; else exec /bin/cat "$@"; fi');
   stub('uname', 'printf "x86_64\\n"');
   stub('sudo', 'test "$*" = "-n id -u"; test "${SUDO_STATUS:-0}" = 0; printf "0\\n"');
+  stub('hostname', 'test "$*" = "-s"; printf "%s\\n" "$VM_NAME"');
   const identity = blockContaining('cat /etc/os-release; uname -m');
   result = execute(identity);
   assert.equal(result.status, 0, result.stderr);

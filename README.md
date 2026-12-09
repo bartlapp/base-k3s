@@ -86,6 +86,8 @@ Follow one complete provider procedure to establish a new VM and retained SSH ac
 
 Both paths retain the VM identity, IPv4 API endpoint and SSH access, then hand over to the common K3s procedure. Provider networking and removal stay with the selected provider.
 
+New VMs use `<customer>-cNn1` as their provider name, guest hostname and initial Kubernetes node name. Choose a stable positive `N` through the new cluster key `cluster-N`; Base currently creates only node `n1` per cluster. Numbers are identities, not map positions: removing another cluster does not renumber them. If a customer has several installations, allocate noncolliding cluster numbers for new VMs. Retain the resulting name in `vms.<id>.configuration.name`; resumption uses recorded names unchanged.
+
 <a id="enable-workstation-access"></a>
 <a id="install-certificate-management"></a>
 <a id="verify-the-base"></a>
@@ -263,6 +265,8 @@ Continue only with the procedure matching that recorded type:
 With Node.js 22, Bash, direnv and Mike Farah yq on `PATH`, run `node tests/context.mjs` from this checkout. It exercises real directory activation across Hetzner and Proxmox machine, external Kubernetes and application contexts, checks stale-field clearing and refusal boundaries, and contacts no provider or cluster.
 
 Run `node tests/docs.mjs` for Bash syntax, local links and the provider-free shared procedure. Run `node tests/proxmox.mjs` for image/record transformations, native VM command arguments, checksum failure, guest-policy rendering and scoped record removal. These isolated checks contact no infrastructure.
+
+Run `node tests/naming.mjs` for both providers' customer-prefixed names, later cluster numbers, unchanged retained names, guest-hostname checks and the explicit K3s node-name argument. It executes the recipe transformations and stubbed hostname handoffs without infrastructure access.
 
 Run `node tests/profiles.mjs` for public profile projection, synthetic pass/ExecCredential validation, real two-interactive-shell direnv isolation, native kubectx/kubens mutation and subdirectory/reload persistence, missing-token and fail-closed kubectl refusal, and conservative live/orphan-slot collection. It needs the tools above, native kubectl, kubectx and kubens, but contacts no service and uses no real credentials.
 

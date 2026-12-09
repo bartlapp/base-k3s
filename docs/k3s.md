@@ -28,7 +28,7 @@ The K3s Pod range `10.42.0.0/16` and Service range `10.43.0.0/16` must not overl
 
 ### Bootstrap the VM
 
-Run this block on the workstation for a VM without K3s. SSH runs it as root, using the existing administrator's sudo access where needed. K3s reads the Traefik configuration during bootstrap to preserve client source addresses.
+Run this block on the workstation for a VM without K3s. SSH runs it as root, using the existing administrator's sudo access where needed. K3s reads the Traefik configuration during bootstrap to preserve client source addresses. The installer retains the verified guest hostname as its explicit Kubernetes node name; later hostname changes must not silently change that node identity.
 
 ```bash
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
@@ -58,7 +58,7 @@ spec:
         externalTrafficPolicy: Local
 YAML
 INSTALL_K3S_VERSION='v1.36.5+k3s1' sh ./k3s-install.sh server \
-  --write-kubeconfig-mode=600 --tls-san "$API_IPV4"
+  --node-name "$(hostname -s)" --write-kubeconfig-mode=600 --tls-san "$API_IPV4"
 systemctl status k3s --no-pager
 REMOTE
 ```

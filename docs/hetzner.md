@@ -29,7 +29,7 @@ yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
 
 ## Define the new cluster
 
-Choose unused identifiers for the new cluster and VM, an existing provider entry, and the server location and size. For a second cluster, use `cluster-2` and `vm-2`.
+Choose an unused `cluster-N` key and installation-local VM identifier, an existing provider entry, and the server location and size. Follow the [new-VM naming convention](../README.md#choose-the-provider). For a second cluster, use `cluster-2` and `vm-2`.
 
 ```bash
 export NEW_CLUSTER_ID=cluster-1
@@ -42,12 +42,13 @@ export CLUSTER_SERVER_TYPE=cpx32
 Record the new VM and cluster:
 
 ```bash
+[[ "$NEW_CLUSTER_ID" =~ ^cluster-([1-9][0-9]*)$ ]]
 yq -i '
   .vms[strenv(NEW_VM_ID)] = {
     "provider": strenv(CLUSTER_PROVIDER),
     "ownership": "managed",
     "configuration": {
-      "name": (strenv(INSTALLATION_ID) + "-" + strenv(NEW_CLUSTER_ID)),
+      "name": (strenv(CUSTOMER_ID) + "-c" + (strenv(NEW_CLUSTER_ID) | sub("^cluster-"; "")) + "n1"),
       "image": "debian-13",
       "serverType": strenv(CLUSTER_SERVER_TYPE),
       "location": strenv(CLUSTER_LOCATION)
@@ -204,6 +205,7 @@ ip route
 getent ahostsv4 deb.debian.org
 curl --fail --silent --show-error --head https://get.k3s.io
 REMOTE
+test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
 ```
 
 Require the recorded Debian 13 amd64 server, its expected address and selected compute/disk capacity. The dedicated firewall must be attached to this VM, with TCP 22/6443 restricted to the authorized administrator IPv4/32 and TCP 80/443 public in this profile. No other attached rule may expose the API. Confirm outbound DNS and HTTPS access for Debian packages, the pinned K3s installer, image registries and charts. Application-specific dependencies may need additional egress. Node-local disk capacity must cover the selected applications, image downloads and reconstruction staging; this VM provides no replicated storage or host-loss persistence.
