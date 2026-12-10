@@ -194,17 +194,95 @@ try {
   assert.equal(retained.sshAccess.endpoints['proxmox-administration'].hostKeys, undefined);
   assert.equal(retained.sshAccess.endpoints['proxmox-administration'].knownHostsFile, undefined);
 
-  // Synthetic pass is a native-call fixture; no encryption, identity or real store.
-  const dnsSection = docs.split('### Retain the supplied DNS credential\n')[1].split('\n### ')[0];
-  const dnsBlocks = [...dnsSection.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
+  // Execute the native public YAML snippets with synthetic pass, never a real store.
+  const dnsSources = [['Base', docs.split('### Retain the supplied DNS credential\n')[1].split('\n### ')[0]]];
+  if (process.env.JOURNEY_FILE) {
+    const journey = readFileSync(process.env.JOURNEY_FILE, 'utf8');
+    dnsSources.push(['Journey', journey.split('### Prepare the certificate credential\n')[1].split('\n### ')[0]]);
+  }
+  const beforeDNS = structuredClone(retained);
+  for (const [source, dnsSection] of dnsSources) {
+    const dnsBlocks = [...dnsSection.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
+    assert.equal(dnsBlocks.length, 3, `${source}: registration, retention and retrieval`);
+    const store = join(temporary, `${source}-protected-store`);
+    mkdirSync(store);
+    env.PASSWORD_STORE_DIR = store;
+    env.HOSTINGDE_API_KEY = 'synthetic-runtime-token';
+    env.HOSTINGDE_OPERATOR_API_KEY = 'synthetic-operator-token-never-copy';
+    env.DNS_PROVIDER_ENTRY = 'selected-zone-runtime';
+    env.DNS_ZONE = 'example.invalid';
+    env.DNS_PASS_ENTRY = 'clusters/cluster-1/hostingde-dns01';
+    env.EXPECTED_RUNTIME_KEY = env.HOSTINGDE_API_KEY;
+    env.PASS_LOG = join(temporary, `${source}-pass.log`);
+    writeFileSync(env.PASS_LOG, '');
+    env.WORK_DIR = join(temporary, 'installation');
+    retained = structuredClone(beforeDNS);
+    retained.credentials = { passStore: `${source}-protected-store` };
+    retained.providers['service-dns'] = { type: 'hostingde', scope: { zone: 'example.invalid' },
+      credentials: { passEntry: 'operator/not-a-runtime-input' } };
+    retained.dns = { provider: 'service-dns', root: 'example.invalid' };
+    retained.clusters['cluster-2'] = { ...retained.clusters['cluster-1'] };
+    retained.clusters['cluster-3'] = { ...retained.clusters['cluster-1'] };
+    writeFileSync(values, JSON.stringify(retained));
+    const mockPass = `pass() {
+      printf '%s %s\\n' "$1" "\${@: -1}" >> "$PASS_LOG"
+      case "$1" in
+        show) cat "$PASSWORD_STORE_DIR/$2.gpg" ;;
+        insert) mkdir -p "$(dirname "$PASSWORD_STORE_DIR/$3.gpg")"; cat > "$PASSWORD_STORE_DIR/$3.gpg" ;;
+        *) return 1 ;;
+      esac
+    }\n`;
+    // Journey reads the supplied key interactively; feed only this synthetic input.
+    const registerScript = source === 'Journey'
+      ? `{ ${dnsBlocks[0]}\n} < <(printf '%s\\n' "$EXPECTED_RUNTIME_KEY")`
+      : dnsBlocks[0];
+    const registeredDNS = run(mockPass + registerScript + '\n' + dnsBlocks[1]);
+    assert.equal(registeredDNS.status, 0, `${source}: ${registeredDNS.stderr}`);
+    retained = yaml(values);
+    const canonical = { type: 'hostingde', scope: { zone: env.DNS_ZONE }, credentials: { passEntry: env.DNS_PASS_ENTRY } };
+    assert.deepEqual(retained.providers[env.DNS_PROVIDER_ENTRY], canonical);
+    assert.deepEqual(retained.protectedInputs, beforeDNS.protectedInputs, 'no per-cluster duplicate registration');
+    assert.equal(retained.dns.provider, 'service-dns', 'operator DNS selection remains unchanged');
+    const encryptedEntry = join(store, `${env.DNS_PASS_ENTRY}.gpg`);
+    assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
+    assert.equal(run(mockPass + dnsBlocks[1]).status, 0, `${source}: identical supplied bytes can be checked again`);
+    env.HOSTINGDE_API_KEY = 'different-synthetic-value';
+    assert.notEqual(run(mockPass + dnsBlocks[1]).status, 0, `${source}: a different key cannot overwrite the retained one`);
+    assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
+    delete env.HOSTINGDE_API_KEY; // Fresh-shell retrieval must not depend on supplied bytes.
+    const registeredRecord = readFileSync(values, 'utf8');
+    for (const cluster of ['cluster-1', 'cluster-2', 'cluster-3', 'cluster-1']) {
+      env.CLUSTER_ID = cluster;
+      const resumed = run(mockPass + dnsBlocks[2] + `
+        bash -c 'test "$HOSTINGDE_API_KEY" = "$EXPECTED_RUNTIME_KEY"
+          test "$HOSTINGDE_API_KEY" != "$HOSTINGDE_OPERATOR_API_KEY"
+          printf %s "$HOSTINGDE_API_KEY" > "$CLUSTER_WORK_DIR/$CLUSTER_ID-runtime-key"'`);
+      assert.equal(resumed.status, 0, `${source}: ${cluster}: ${resumed.stderr}`);
+      assert.equal(readFileSync(join(base, `${cluster}-runtime-key`), 'utf8'), env.EXPECTED_RUNTIME_KEY);
+      assert.equal(readFileSync(values, 'utf8'), registeredRecord, 'reuse does not change inventory');
+    }
+    assert.equal(readFileSync(env.PASS_LOG, 'utf8').split('\n').filter(line => line.startsWith('insert ')).length, 1,
+      'three clusters and restart retain exactly one encrypted entry');
+    assert.ok(readFileSync(env.PASS_LOG, 'utf8').trim().split('\n').every(line => line.endsWith(env.DNS_PASS_ENTRY)),
+      'operator credential is never read or propagated');
+    env.DNS_ZONE = 'different.invalid';
+    assert.notEqual(run(mockPass + dnsBlocks[2]).status, 0, `${source}: wrong zone rejected`);
+    env.DNS_ZONE = 'example.invalid';
+    env.PASSWORD_STORE_DIR = join(temporary, 'wrong-store');
+    assert.notEqual(run(mockPass + dnsBlocks[2]).status, 0, `${source}: wrong store rejected`);
+    env.PASSWORD_STORE_DIR = store;
+    retained.providers[env.DNS_PROVIDER_ENTRY].type = 'hetzner';
+    writeFileSync(values, JSON.stringify(retained));
+    assert.notEqual(run(mockPass + dnsBlocks[2]).status, 0, `${source}: wrong provider type rejected`);
+    writeFileSync(values, registeredRecord);
+    assert.notEqual(run(mockPass + registerScript).status, 0, `${source}: existing registration cannot be overwritten`);
+  }
+  retained = beforeDNS;
+  env.CLUSTER_ID = 'cluster-1';
   const store = join(temporary, 'protected-store');
   mkdirSync(store);
   env.PASSWORD_STORE_DIR = store;
-  env.HOSTINGDE_API_KEY = 'synthetic-runtime-token';
   retained.credentials = { passStore: 'protected-store' };
-  // WORK_DIR is the sibling installation path for this isolated retention fixture.
-  env.WORK_DIR = join(temporary, 'installation');
-  writeFileSync(values, JSON.stringify(retained));
   const mockPass = `pass() {
     case "$1" in
       show) cat "$PASSWORD_STORE_DIR/$2.gpg" ;;
@@ -212,23 +290,6 @@ try {
       *) return 1 ;;
     esac
   }\n`;
-  const retainedDNS = run(mockPass + dnsBlocks[1] + dnsBlocks[2]);
-  assert.equal(retainedDNS.status, 0, retainedDNS.stderr);
-  retained = yaml(values);
-  assert.deepEqual(retained.protectedInputs['cluster-1-dns-api'].destination, { environment: 'HOSTINGDE_API_KEY' });
-  assert.equal(readFileSync(join(store, 'clusters/cluster-1/dns-api.gpg'), 'utf8'), env.HOSTINGDE_API_KEY);
-  const retryDNS = run(mockPass + 'export DNS_INPUT_ID=cluster-1-dns-api DNS_CREDENTIAL_ENVIRONMENT=HOSTINGDE_API_KEY\n' + dnsBlocks[2]);
-  assert.equal(retryDNS.status, 0, retryDNS.stderr);
-  env.HOSTINGDE_API_KEY = 'different-synthetic-value';
-  assert.notEqual(run(mockPass + 'export DNS_INPUT_ID=cluster-1-dns-api DNS_CREDENTIAL_ENVIRONMENT=HOSTINGDE_API_KEY\n' + dnsBlocks[2]).status, 0,
-    'different source cannot overwrite retained credential');
-  retained.providers.hostingde = { type: 'hostingde', scope: { zone: 'example.invalid' }, credentials: { passEntry: 'providers/hostingde-runtime' } };
-  writeFileSync(values, JSON.stringify(retained));
-  mkdirSync(join(store, 'providers'));
-  writeFileSync(join(store, 'providers/hostingde-runtime.gpg'), env.HOSTINGDE_API_KEY);
-  const canonicalDNS = run(mockPass + dnsBlocks[0]);
-  assert.equal(canonicalDNS.status, 0, canonicalDNS.stderr);
-  assert.deepEqual(yaml(values).protectedInputs, retained.protectedInputs, 'canonical provider token needs no duplicate input binding');
   const firstAccessSection = readme.split('### Retain first or existing native access\n')[1].split('\n### ')[0];
   const firstAccessProducer = [...firstAccessSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
   env.CLUSTER_WORK_DIR = base;

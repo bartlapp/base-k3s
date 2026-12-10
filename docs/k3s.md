@@ -163,57 +163,73 @@ Use [hosting.de](#hostingde) with the unmodified upstream lego webhook. DNS-01 n
 
 ### Retain the supplied DNS credential
 
-Start with the already authorized DNS API value in its provider environment variable, tracing disabled, and the installation's approved encrypted store selected through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#select-the-operating-identity). Do not obtain a new token, initialize recipients or expand provider permissions here. Choose one starting condition.
+Start with tracing disabled and the installation's approved encrypted store selected through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#select-the-operating-identity). Use only the authorized zone-scoped certificate runtime key, never the separate provider administration/operator token. Do not obtain a new token, initialize recipients or expand provider permissions here.
 
-If the runtime key already has a canonical provider credential reference, select that existing hosting.de provider and compare its retained bytes. Do not copy it to a cluster entry or `protectedInputs`. Use only the DNS runtime key, never a provider administration/operator token:
+Select `DNS_PROVIDER_ENTRY` explicitly from `.providers` and `DNS_ZONE` from the authorized grant. One hosting.de provider record owns this zone/grant's runtime credential for all clusters. If `.dns.provider` identifies that runtime record, select its recorded ID; if it identifies the separate service-DNS operator credential, leave it unchanged and explicitly select the runtime record instead. Do not infer the credential entry from a cluster ID.
+
+Only when no canonical runtime binding exists, select an unused provider ID and `DNS_PASS_ENTRY` once. Preserve an existing encrypted entry's exact path, even if it is named under `clusters/cluster-1/`; do not rename or copy ciphertext to fit a naming convention. Inspect `.providers` and existing credential references first. With the supplied runtime key already in `HOSTINGDE_API_KEY`, register the reference:
 
 ```bash
 set +x
 set -euo pipefail
-export DNS_PROVIDER_ENTRY=hostingde
-export DNS_CREDENTIAL_ENVIRONMENT=HOSTINGDE_API_KEY
+: "${DNS_PROVIDER_ENTRY:?Select the canonical runtime provider ID}"
+: "${DNS_ZONE:?Select the authorized DNS zone}"
+: "${DNS_PASS_ENTRY:?Select the retained encrypted entry path}"
+: "${HOSTINGDE_API_KEY:?Supply the authorized certificate runtime key}"
+export DNS_PROVIDER_ENTRY DNS_ZONE DNS_PASS_ENTRY
 STORE=$(yq -er '.credentials.passStore' "$VALUES")
 test "$PASSWORD_STORE_DIR" = "$(dirname "$WORK_DIR")/$STORE"
-DNS_PASS_ENTRY=$(yq -er '.providers[strenv(DNS_PROVIDER_ENTRY)].credentials.passEntry' "$VALUES")
-pass show "$DNS_PASS_ENTRY" | cmp -s <(printf %s "${!DNS_CREDENTIAL_ENVIRONMENT}") -
-```
-
-After a successful comparison, continue directly with the selected provider section, skipping new-input registration below. On resumption use that same canonical reference.
-
-For an input without a provider credential owner, use an unused explicit input/entry name. Inspect `.providers` and `.protectedInputs` first; reuse the responsible retrieval procedure if this runtime key is already bound. The destination must be `HOSTINGDE_API_KEY`:
-
-```bash
-set +x
-set -euo pipefail
-export DNS_CREDENTIAL_ENVIRONMENT=HOSTINGDE_API_KEY
-export DNS_INPUT_ID="$CLUSTER_ID-dns-api"
-export DNS_PASS_ENTRY="clusters/$CLUSTER_ID/dns-api"
-test "$DNS_CREDENTIAL_ENVIRONMENT" = HOSTINGDE_API_KEY
-test -n "${!DNS_CREDENTIAL_ENVIRONMENT}"
-yq -e '.protectedInputs[strenv(DNS_INPUT_ID)] == null' "$VALUES" >/dev/null
-yq -i '.protectedInputs[strenv(DNS_INPUT_ID)] = {
-  "owner":{"kind":"cluster","id":strenv(CLUSTER_ID)},
-  "purpose":"DNS01 API credential",
-  "credential":{"passEntry":strenv(DNS_PASS_ENTRY)},
-  "destination":{"environment":strenv(DNS_CREDENTIAL_ENVIRONMENT)}
+yq -e '.providers[strenv(DNS_PROVIDER_ENTRY)] == null' "$VALUES" >/dev/null
+yq -i '.providers[strenv(DNS_PROVIDER_ENTRY)] = {
+  "type":"hostingde",
+  "scope":{"zone":strenv(DNS_ZONE)},
+  "credentials":{"passEntry":strenv(DNS_PASS_ENTRY)}
 }' "$VALUES"
 ```
 
-Validate the record with the [matching schema and validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record), then retain and compare bytes through native pipes. Verify the store's existing recipients against the approved access grant first. The comparison never prints the secret and refuses differing existing content:
+Validate the record with the [matching schema and validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record). Verify the store's existing recipients against the approved access grant first. Retain the supplied bytes once, or compare an already retained value without overwriting it. This block also checks a supplied key against an existing canonical binding:
 
 ```bash
+set +x
+set -euo pipefail
+: "${DNS_PROVIDER_ENTRY:?Select the canonical runtime provider ID}"
+: "${DNS_ZONE:?Select the authorized DNS zone}"
+: "${HOSTINGDE_API_KEY:?Supply the authorized certificate runtime key}"
+export DNS_PROVIDER_ENTRY DNS_ZONE
 STORE=$(yq -er '.credentials.passStore' "$VALUES")
 test "$PASSWORD_STORE_DIR" = "$(dirname "$WORK_DIR")/$STORE"
-DNS_PASS_ENTRY=$(yq -er '.protectedInputs[strenv(DNS_INPUT_ID)].credential.passEntry' "$VALUES")
-if [ -e "$PASSWORD_STORE_DIR/$DNS_PASS_ENTRY.gpg" ]; then
-  pass show "$DNS_PASS_ENTRY" | cmp -s <(printf %s "${!DNS_CREDENTIAL_ENVIRONMENT}") -
-else
-  printf %s "${!DNS_CREDENTIAL_ENVIRONMENT}" | pass insert --multiline "$DNS_PASS_ENTRY"
-  pass show "$DNS_PASS_ENTRY" | cmp -s <(printf %s "${!DNS_CREDENTIAL_ENVIRONMENT}") -
+yq -e '.providers[strenv(DNS_PROVIDER_ENTRY)] |
+  ((.type == "hostingde") and (.scope.zone == strenv(DNS_ZONE)))' "$VALUES" >/dev/null
+DNS_PASS_ENTRY=$(yq -er '.providers[strenv(DNS_PROVIDER_ENTRY)].credentials.passEntry' "$VALUES")
+test ! -L "$PASSWORD_STORE_DIR/$DNS_PASS_ENTRY.gpg"
+if [ ! -e "$PASSWORD_STORE_DIR/$DNS_PASS_ENTRY.gpg" ]; then
+  printf %s "$HOSTINGDE_API_KEY" | pass insert --multiline "$DNS_PASS_ENTRY"
 fi
+pass show "$DNS_PASS_ENTRY" | cmp -s <(printf %s "$HOSTINGDE_API_KEY") -
+unset HOSTINGDE_API_KEY
 ```
 
-On resumption, do not recreate the binding: select its retained `DNS_INPUT_ID` and use the shared [protected-input retrieval](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#retrieve-protected-inputs) before the provider procedure. Runtime Kubernetes Secrets are copies, not custody. Continue with the selected provider below.
+Commit the binding and encrypted entry through the installation's custody procedure before runtime use. On every subsequent cluster or fresh shell, skip registration and retention. Select the same canonical provider ID and authorized zone, then retrieve the retained key:
+
+```bash
+set +x
+set -euo pipefail
+unset HOSTINGDE_API_KEY
+: "${DNS_PROVIDER_ENTRY:?Select the canonical runtime provider ID}"
+: "${DNS_ZONE:?Select the authorized DNS zone}"
+export DNS_PROVIDER_ENTRY DNS_ZONE
+STORE=$(yq -er '.credentials.passStore' "$VALUES")
+test "$PASSWORD_STORE_DIR" = "$(dirname "$WORK_DIR")/$STORE"
+yq -e '.providers[strenv(DNS_PROVIDER_ENTRY)] |
+  ((.type == "hostingde") and (.scope.zone == strenv(DNS_ZONE)))' "$VALUES" >/dev/null
+DNS_PASS_ENTRY=$(yq -er '.providers[strenv(DNS_PROVIDER_ENTRY)].credentials.passEntry' "$VALUES")
+test ! -L "$PASSWORD_STORE_DIR/$DNS_PASS_ENTRY.gpg"
+HOSTINGDE_API_KEY=$(pass show "$DNS_PASS_ENTRY")
+test -n "$HOSTINGDE_API_KEY"
+export HOSTINGDE_API_KEY
+```
+
+Continue with hosting.de below in each selected cluster. Runtime Kubernetes Secrets are per-cluster copies of this one retained key, not additional credential registrations. Unset the temporary environment value after use. The operator credential remains outside runtime and is never retrieved by these blocks.
 
 ### hosting.de
 
