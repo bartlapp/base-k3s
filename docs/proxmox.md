@@ -6,7 +6,7 @@ This path creates one Debian 13 amd64 VM on an existing Proxmox VE 9 node, then 
 
 Start with [Get the Base recipe](../README.md#get-the-base-recipe) and select the installation through the README. Use workstation Bash with direnv hooked into the shell, jq, Mike Farah yq, Node.js and OpenSSH. All blocks below run on the workstation; remote work is an explicit SSH command or heredoc. Keep `BASE_REPO`, `WORK_DIR` and `VALUES` from that preparation. After changing context directories, continue at the next prompt so direnv loads the selected context.
 
-Use an existing Proxmox VE 9 host with working package repositories, VM/Cloud-Init storage, a bridge and sufficient capacity. Use its root SSH configuration with the authorized identity, normal OpenSSH known-hosts defaults and `StrictHostKeyChecking ask`, without host-key algorithm pinning. Before the first connection, obtain its SSH fingerprint through the existing trusted provider channel or host console; compare it with the interactive SSH prompt before accepting it into `~/.ssh/known_hosts`. Do not export host keys or retain extra trust files. The connection checks below disable sharing so they test independent access.
+Use an existing Proxmox VE 9 host with working package repositories, VM/Cloud-Init storage, a bridge and sufficient capacity. Use its root SSH configuration with the authorized identity, normal OpenSSH known-hosts defaults and `StrictHostKeyChecking ask`, without host-key algorithm pinning. Match the intended provider endpoint, then accept the first presented host key interactively through the [Operator manual's global TOFU procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh). Do not export host keys or retain extra trust files; stop on changed-key warnings without resetting trust. The connection checks below disable sharing so they test independent access.
 
 For routed LAN access, establish the workstation and guest routes, IPv4 forwarding and permitted administration/client networks. Guest networking must not overlap K3s's Pod or Service ranges. If upstream rules do not enforce the chosen access policy, use the [guest-local policy](#enforce-the-selected-lan-only-guest-policy) below; this recipe does not reconfigure the host or router.
 
@@ -24,7 +24,7 @@ export PVE_SSH_CONFIG="$HOME/.ssh/proxmox-admin.config"
 
 test -r "$PVE_SSH_CONFIG"
 ssh -F "$PVE_SSH_CONFIG" -S none "$PVE_SSH_HOST" true
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" 'id -u; hostname -s; pveversion'
+ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$PVE_SSH_HOST" 'id -u; hostname -s; pveversion'
 yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
   "type": "proxmox", "scope": {"node": strenv(PVE_NODE), "sshHost": strenv(PVE_SSH_HOST)},
   "credentials": {"file": strenv(PVE_SSH_CONFIG)}
@@ -73,7 +73,7 @@ unset PVE_PUBLIC_KEY
 direnv reload
 ```
 
-At the next prompt, read the selected alias with `PVE_SSH_HOST=$(yq -er '.providers[strenv(PROVIDER_ENTRY)].scope.sshHost' "$VALUES")`, then verify `ssh -F "$WORK_DIR/proxmox-admin.config" -S none -o BatchMode=yes "$PVE_SSH_HOST" 'id -u; hostname -s'`. The existing agent must contain the matching authorized identity; if a separately retained private key is deliberately used instead, explicitly retain only its local absolute `privateKeyFile` reference. Do not copy private keys into the installation. Ignore these generated files in installation Git. Refuse unexplained key changes, missing trust and conflicting existing bindings; do not overwrite another endpoint to continue.
+At the next prompt, read the selected alias with `PVE_SSH_HOST=$(yq -er '.providers[strenv(PROVIDER_ENTRY)].scope.sshHost' "$VALUES")`, then verify `ssh -F "$WORK_DIR/proxmox-admin.config" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$PVE_SSH_HOST" 'id -u; hostname -s'`. The existing agent must contain the matching authorized identity; if a separately retained private key is deliberately used instead, explicitly retain only its local absolute `privateKeyFile` reference. Do not copy private keys into the installation. Ignore these generated files in installation Git. Refuse unexplained key changes, missing trust and conflicting existing bindings; do not overwrite another endpoint to continue.
 
 ## Select the image and define the VM
 
@@ -282,7 +282,7 @@ Before disk import, compare the live configuration with the retained identity:
 
 ```bash
 EXPECTED_UUID=$(yq -er '.vms[strenv(VM_ID)].observed.smbiosUUID' "$VALUES")
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" \
+ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$PVE_SSH_HOST" \
   "qm config '$REQUESTED_VMID'"
 printf 'Retained UUID: %s\n' "$EXPECTED_UUID"
 ```
@@ -327,15 +327,15 @@ Host $CLUSTER_ID-node1
 EOF
 ```
 
-Confirm VMID, UUID, configured address and MAC through native Proxmox state before first trust. Obtain the guest SSH fingerprint through the existing trusted Proxmox console (for example, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the guest console). A route/ping or matching network metadata alone is not fingerprint verification:
+Confirm VMID, UUID, configured address and MAC through native Proxmox state before first trust:
 
 ```bash
-ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" \
+ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$PVE_SSH_HOST" \
   "qm config '$REQUESTED_VMID'; ip -4 neigh show to '$HOST'; qm cloudinit dump '$REQUESTED_VMID' network"
 printf 'Retained UUID: %s; address: %s\n' "$UUID" "$HOST"
 ```
 
-Compare UUID, address and MAC with the retained record. Stop on any mismatch. Connect interactively and compare the displayed fingerprint with the console observation before answering the SSH prompt. Acceptance writes only to the operator's normal `~/.ssh/known_hosts`; unexplained changed keys must fail:
+Compare UUID, address and MAC with the retained record. Stop on any mismatch. Connect interactively and accept the first presented host key using the global TOFU procedure linked above. Acceptance writes only to the operator's normal `~/.ssh/known_hosts`; unexplained changed keys must fail:
 
 ```bash
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o ConnectTimeout=10 \
@@ -345,7 +345,7 @@ ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o ConnectTimeout=10 \
 If `cloud-init status --wait` returns 2, inspect its degraded completion before continuing:
 
 ```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" \
   'cloud-init status --long; sudo -n tail -n 60 /var/log/cloud-init-output.log'
 ```
 
@@ -354,9 +354,9 @@ An empty `errors` list with only the Proxmox-generated deprecated string `user` 
 ### Guest identity and administrator access
 
 ```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" \
   'cat /etc/os-release; uname -m; sudo -n id -u'
-test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
+test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
 ```
 
 Require Debian 13, `x86_64`, UID `0` from sudo and the recorded VM name as the guest hostname. A failed check blocks K3s installation.

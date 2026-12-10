@@ -323,6 +323,8 @@ try {
   for (const document of [readme, proxmox, readFileSync(new URL('../docs/hetzner.md', import.meta.url), 'utf8')]) {
     assert.doesNotMatch(document, /accept-new|UserKnownHostsFile|GlobalKnownHostsFile|HostKeyAlgorithms|SSH_HOST_KEYS|SSH_KNOWN_HOSTS_FILE|PVE_HOST_KEYS|PVE_KNOWN_HOSTS_FILE/);
     assert.doesNotMatch(document, /retain-verified-guest-ssh-inputs/);
+    assert.match(document, /global TOFU procedure/);
+    assert.doesNotMatch(document, /ssh-keygen -lf \/etc\/ssh\/ssh_host_|console observation|fingerprint obtained through|obtain its SSH fingerprint/i);
   }
   console.log('PASS: typed inventory derives native DNS01 issuer/webhook and PVC inputs; missing selections stop reconstruction.');
 } finally { rmSync(temporary, { recursive: true, force: true }); }

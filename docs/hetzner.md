@@ -175,7 +175,7 @@ Host $CLUSTER_ID-node1
 EOF
 ```
 
-Compare the displayed ID, name and address with the record. Obtain the guest SSH fingerprint through the existing trusted Hetzner console (for example, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there). Connect interactively and compare the displayed fingerprint with that console observation before accepting it. Acceptance writes only to the operator's normal `~/.ssh/known_hosts`; do not export keys or retain extra trust files. Later connections reject unexplained changed keys, including after an address is reused:
+Compare the displayed ID, name and address with the record. Then connect interactively and accept the first presented host key using the [Operator manual's global TOFU procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh). Acceptance writes only to the operator's normal `~/.ssh/known_hosts`; do not export keys or retain extra trust files. Later connections reject unexplained changed keys, including after an address is reused:
 
 ```bash
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none "$CLUSTER_ID-node1" 'cloud-init status --wait'
@@ -190,7 +190,7 @@ In the provider `base/` directory with the selected project's `HCLOUD_TOKEN` sup
 ```bash
 hcloud server describe "$ID"
 hcloud firewall describe "$FIREWALL_ID"
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'bash -se' <<'REMOTE'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" 'bash -se' <<'REMOTE'
 cat /etc/os-release
 dpkg --print-architecture
 lscpu
@@ -203,7 +203,7 @@ ip route
 getent ahostsv4 deb.debian.org
 curl --fail --silent --show-error --head https://get.k3s.io
 REMOTE
-test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
+test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
 ```
 
 Require the recorded Debian 13 amd64 server, its expected address and selected compute/disk capacity. The dedicated firewall must be attached to this VM, with TCP 22/6443 restricted to the authorized administrator IPv4/32 and TCP 80/443 public in this profile. No other attached rule may expose the API. Confirm outbound DNS and HTTPS access for Debian packages, the pinned K3s installer, image registries and charts. Application-specific dependencies may need additional egress. Node-local disk capacity must cover the selected applications, image downloads and reconstruction staging; this VM provides no replicated storage or host-loss persistence.
@@ -212,7 +212,7 @@ Retain the public authentication identity and connection metadata through [Retai
 
 ## Continue with K3s
 
-The provider handoff is one recorded self-managed single-node cluster, its observed `https://IPv4:6443` API endpoint, and retained SSH connection metadata in `$WORK_DIR/clusters/$CLUSTER_ID/base`. The SSH alias `$CLUSTER_ID-node1` uses root and the operator's normal known_hosts. Verify the fingerprint and identity/address before proceeding; do not reset trust on an unexplained key change.
+The provider handoff is one recorded self-managed single-node cluster, its observed `https://IPv4:6443` API endpoint, and retained SSH connection metadata in `$WORK_DIR/clusters/$CLUSTER_ID/base`. The SSH alias `$CLUSTER_ID-node1` uses root and the operator's normal known_hosts. Complete the interactive first contact and identity/address checks above before proceeding; do not reset trust on an unexplained key change.
 
 Enter cluster scope, not provider `base/` scope:
 
