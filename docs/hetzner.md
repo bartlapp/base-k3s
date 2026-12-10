@@ -279,6 +279,38 @@ hcloud firewall describe "$FIREWALL_ID"
 
 Confirm that these resources belong to the selected installation and have no other consumers. The VM, both IPs and firewall must be managed, not external/shared resources. Confirm retirement and data disposition for every displayed deployment; their records will be removed too.
 
+Exclude concurrent inventory/provider changes until cleanup is complete. Before any provider deletion, check the single-node scope and protected-input consumers. A credential owned by a retiring VM, cluster or deployment must have no surviving consumers. Stop and settle that dependency explicitly; do not delete the binding or silently transfer ownership.
+
+```bash
+set -euo pipefail
+# Guard the selected removal scope before provider deletion.
+yq -o=json '.' "$VALUES" | jq -e --arg cluster "$CLUSTER_ID" --arg vm "$VM_ID" '
+  . as $record |
+  [(.deployments // {} | to_entries[] | select(.value.cluster == $cluster) | .key)] as $retired |
+  ([{kind: "cluster", id: $cluster}, {kind: "vm", id: $vm}] +
+    ($retired | map({kind: "deployment", id: .}))) as $scope |
+  .clusters[$cluster].ownership == "managed" and
+  .vms[$vm].ownership == "managed" and
+  (.clusters[$cluster].nodes | keys) == [$vm] and
+  all((.clusters // {} | to_entries[] | select(.key != $cluster) | .value);
+    ((.nodes // {} | has($vm)) | not) and
+    all((.observed.firewalls // {} | .[]); ((.attachedVms // [] | index($vm)) == null))) and
+  all((.protectedInputs // {} | .[]);
+    . as $input |
+    if ($scope | index($input.owner)) != null
+    then all(($input.consumers // [])[]; . as $consumer | ($scope | index($consumer)) != null)
+    else true end) and
+  all((.operations.recovery.handoffs // {} | .[] | select(.retirementMethod == "ordinary-stop"));
+    .source as $source |
+    if ($retired | contains([$source])) then
+      $record.deployments[$source] as $deployment |
+      $record.clusters[$deployment.cluster] as $sourceCluster |
+      $deployment.observed != null and $sourceCluster.kubeconfig.context != null and
+      $sourceCluster.observed.api.endpoint != null
+    else true end)
+' >/dev/null
+```
+
 Delete the VM and firewall. The primary IPs created by this recipe have auto-delete enabled and are removed with the VM; verify their absence below.
 
 ```bash
@@ -292,13 +324,42 @@ hcloud primary-ip list --output json | jq -e --arg v4 "$IPV4_ID" --arg v6 "$IPV6
 hcloud firewall list --output json | jq -e --arg id "$FIREWALL_ID" 'all(.[]; (.id | tostring) != $id)'
 
 yq -i '
+  . as $record |
   [(.deployments // {} | to_entries | .[] | select(.value.cluster == strenv(CLUSTER_ID)) | .key)] as $retired |
+  ([{"kind": "cluster", "id": strenv(CLUSTER_ID)}, {"kind": "vm", "id": strenv(VM_ID)}] +
+    ($retired | map({"kind": "deployment", "id": .}))) as $scope |
+  del(.sshAccess.endpoints[] | select(.owner.kind == "vm" and .owner.id == strenv(VM_ID))) |
+  del(.protectedInputs[] | select(.owner as $owner | $scope | contains([$owner]))) |
+  del(.protectedInputs[].consumers[] | select(. as $consumer | $scope | contains([$consumer]))) |
+  del(.protectedInputs[].consumers | select(length == 0)) |
+  del(.storage[] | select(.deployment as $id | $retired | contains([$id]))) |
+  del(.tls[] | select(.cluster == strenv(CLUSTER_ID))) |
   del(.operations.deployments[] | select(key as $id | $retired | contains([$id]))) |
-  del(.operations.recovery.points[][] | select(.deployment as $id | $retired | contains([$id]))) |
+  (.operations.recovery.handoffs[] | select(.source as $id | $retired | contains([$id]))) |=
+    (.source as $source | $record.deployments[$source] as $deployment |
+      $record.clusters[$deployment.cluster] as $cluster |
+      .disposedSource = ({
+        "disposedAt": (now | format_datetime("2006-01-02T15:04:05Z")),
+        "cluster": $deployment.cluster, "namespace": $deployment.namespace,
+        "package": $deployment.package, "context": ($cluster.kubeconfig.context // null),
+        "api": ($cluster.observed.api.endpoint // null), "observed": ($deployment.observed // null)
+      } | with_entries(select(.value != null)))) |
+  del(.operations.recovery.handoffs[].target | select(.deployment as $id | $retired | contains([$id]))) |
+  [(.operations.recovery.handoffs // {} | to_entries | .[] |
+    select(.value.disposedSource != null) |
+    {"instance": .key, "point": .value.point, "source": .value.source})] as $preserved |
+  (.operations.recovery.points | select(. != null)) |= with_entries(
+    .key as $instance | .value |= with_entries(select(
+      .key as $point | .value.deployment as $source |
+      (($retired | contains([$source]) | not) or
+        ($preserved | contains([{"instance": $instance, "point": $point, "source": $source}])))))) |
+  del(.operations.deployments | select(length == 0), .operations.recovery.handoffs | select(length == 0),
+    .operations.recovery.points | select(length == 0), .operations.recovery | select(length == 0),
+    .operations | select(length == 0)) |
   del(.deployments[] | select(.cluster == strenv(CLUSTER_ID))) |
   del(.clusters[strenv(CLUSTER_ID)], .vms[strenv(VM_ID)])
 ' "$VALUES"
 cd "$WORK_DIR"
 ```
 
-The deleted cluster and its deployments are removed from `installation.yaml`. Other infrastructure and stored backups remain unchanged.
+The selected cluster, VM and deployments and their resource-bound SSH, protected-input, storage and TLS selections are removed from `installation.yaml`. Surviving owners retain their unrelated consumers; an emptied consumer list is omitted. For a recovery handoff, selected source-point identity and available source observations are retained as a disposal snapshot when its canonical deployment is removed. Removing a target withdraws its accepted/active target observation without declaring a new target or deleting the source record. Other points tied only to removed deployments are cleared from inventory, not from backup storage. Shared SSH identities, providers, networks, service configuration and other bindings remain. This does not delete encrypted entries, their history, local protected files or stored backups; their disposal requires a separate retention decision.

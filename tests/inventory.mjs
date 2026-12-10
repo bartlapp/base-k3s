@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 
 // Native public transformations only: no service, pass store or real identity.
 const temporary = realpathSync(mkdtempSync(join(tmpdir(), 'base-inventory-')));
@@ -387,5 +388,232 @@ try {
     assert.match(document, /global TOFU procedure/);
     assert.doesNotMatch(document, /ssh-keygen -lf \/etc\/ssh\/ssh_host_|console observation|fingerprint obtained through|obtain its SSH fingerprint/i);
   }
+  // Exercise the native removal guards and YAML edits, with no provider access.
+  const validateInstallation = process.env.BARTL_VALIDATOR
+    ? (await import(pathToFileURL(process.env.BARTL_VALIDATOR).href)).validateInstallation : null;
+  if (process.env.BARTL_VALIDATOR) assert.equal(typeof validateInstallation, 'function', 'BARTL_VALIDATOR must export validateInstallation');
+  const removalFixture = () => {
+    const record = {
+      schemaVersion: 1, customer: 'acme', installation: 'removal',
+      providers: { cloud: { type: 'hetzner', scope: { project: 'fixture' }, credentials: { environment: 'HCLOUD_TOKEN' } } },
+      vms: {}, clusters: {}, services: { app: {} },
+      packages: { app: { chart: 'oci://ghcr.io/example/app', version: '1.0.0', chartSha256: 'a'.repeat(64) } },
+      deployments: {}, protectedInputs: {}, storage: {}, tls: {},
+      sshAccess: { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'admin.pub' } }, endpoints: {} },
+    };
+    for (const n of [1, 2]) {
+      record.vms[`vm-${n}`] = { provider: 'cloud', ownership: 'managed',
+        configuration: { name: `acme-c${n}n1`, serverType: 'cpx32', location: 'hel1', image: 'debian-13' } };
+      record.clusters[`cluster-${n}`] = { management: 'self-managed', ownership: 'managed',
+        nodes: { [`vm-${n}`]: { role: 'server' } }, configuration: { distribution: 'k3s' } };
+      record.deployments[`app-${n}`] = { instance: 'app', package: 'app', cluster: `cluster-${n}`, namespace: 'app', release: 'app' };
+      record.sshAccess.endpoints[`guest-${n}`] = { owner: { kind: 'vm', id: `vm-${n}` }, aliases: [`c${n}n1`],
+        host: `192.0.2.${n}`, user: 'root', identity: 'admin', configFile: `clusters/cluster-${n}/ssh.config` };
+      record.protectedInputs[`input-${n}`] = { owner: { kind: 'cluster', id: `cluster-${n}` }, purpose: 'fixture',
+        credential: { environment: `FIXTURE_${n}` }, consumers: [{ kind: 'deployment', id: `app-${n}` }] };
+      record.storage[`state-${n}`] = { deployment: `app-${n}`, name: 'state', size: '1Gi', accessModes: ['ReadWriteOnce'] };
+      record.tls[`issuer-${n}`] = { cluster: `cluster-${n}`,
+        issuer: { name: 'issuer', server: 'https://acme.example/directory', accountSecret: 'account', dnsZones: ['example.org'] },
+        webhook: { provider: 'hostingde', release: 'webhook', namespace: 'cert-manager', chart: 'cert-manager-lego-webhook',
+          repository: 'https://yxwuxuanl.github.io/cert-manager-lego-webhook/', version: '1.6.2',
+          groupName: 'lego.dns-solver', solverName: 'lego-solver', credentialSecret: 'dns-token', credentialKeys: { apiKey: 'HOSTINGDE_API_KEY' } } };
+    }
+    record.protectedInputs.shared = { owner: { kind: 'provider', id: 'cloud' }, purpose: 'shared',
+      credential: { environment: 'SHARED_FIXTURE' }, consumers: [{ kind: 'vm', id: 'vm-1' }, { kind: 'vm', id: 'vm-2' }] };
+    record.protectedInputs['only-retiring-consumer'] = { owner: { kind: 'service', id: 'app' }, purpose: 'retained owner',
+      credential: { environment: 'RETAINED_FIXTURE' }, consumers: [{ kind: 'deployment', id: 'app-1' }] };
+    return record;
+  };
+  const validRemoval = record => {
+    if (validateInstallation) assert.deepEqual(validateInstallation(record), { valid: true, errors: [] }, JSON.stringify(record));
+  };
+  const removalValues = join(temporary, 'removal.yaml');
+  const providerLog = join(temporary, 'provider-deleted');
+  const removalEnv = { ...process.env, VALUES: removalValues, CLUSTER_ID: 'cluster-1', VM_ID: 'vm-1', WORK_DIR: temporary };
+  const runRemoval = script => spawnSync('bash', ['-c', script], { env: removalEnv, encoding: 'utf8' });
+  for (const provider of ['hetzner', 'proxmox']) {
+    const removal = readFileSync(new URL(`../docs/${provider}.md`, import.meta.url), 'utf8').split('## Remove the selected cluster\n')[1];
+    const nativeBlocks = [...removal.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
+    const guard = nativeBlocks.find(block => block.includes('# Guard the selected removal scope'));
+    const cleanupBlock = nativeBlocks.find(block => block.includes("yq -i '"));
+    const cleanup = cleanupBlock.slice(cleanupBlock.indexOf("yq -i '"));
+    assert.ok(guard && cleanup);
+    assert.ok(removal.indexOf('# Guard the selected removal scope') < removal.indexOf(provider === 'hetzner' ? 'hcloud server delete' : 'qm shutdown'),
+      `${provider}: guard precedes destructive provider operations`);
+    const original = removalFixture();
+    validRemoval(original);
+    if (provider === 'hetzner') {
+      const mockProvider = `hcloud() {
+        case "$1 $2" in
+          "server delete"|"firewall delete") printf '%s\\n' "$1" >> '${providerLog}' ;;
+          "server list") case "$ABSENCE" in failed-query) return 9 ;; still-present) printf '[{"id":101}]' ;; *) printf '[]' ;; esac ;;
+          "primary-ip list"|"firewall list") printf '[]' ;;
+          *) return 99 ;;
+        esac
+      }\n`;
+      for (const absence of ['failed-query', 'still-present', 'confirmed']) {
+        const source = JSON.stringify(original);
+        writeFileSync(removalValues, source);
+        const result = runRemoval(`${mockProvider}\nexport ID=101 IPV4_ID=102 IPV6_ID=103 FIREWALL_ID=104 ABSENCE=${absence}\n${guard}\n${cleanupBlock}`);
+        if (absence === 'confirmed') {
+          assert.equal(result.status, 0, `${result.stderr}\n${readFileSync(removalValues, 'utf8')}`);
+          validRemoval(yaml(removalValues));
+        } else {
+          assert.notEqual(result.status, 0, `${absence}: no cleanup without confirmed absence`);
+          assert.equal(readFileSync(removalValues, 'utf8'), source);
+        }
+      }
+    }
+    for (const invalidScope of ['external-vm', 'external-cluster', 'multiple-nodes', 'other-cluster-membership']) {
+      const selected = structuredClone(original);
+      if (invalidScope === 'external-vm') selected.vms['vm-1'].ownership = 'external';
+      if (invalidScope === 'external-cluster') selected.clusters['cluster-1'].ownership = 'external';
+      if (invalidScope === 'multiple-nodes') selected.clusters['cluster-1'].nodes['vm-2'] = { role: 'agent' };
+      if (invalidScope === 'other-cluster-membership') selected.clusters['cluster-2'].nodes['vm-1'] = { role: 'agent' };
+      writeFileSync(removalValues, JSON.stringify(selected));
+      rmSync(providerLog, { force: true });
+      assert.notEqual(runRemoval(`${guard}\nprintf deleted > '${providerLog}'`).status, 0, invalidScope);
+      assert.equal(existsSync(providerLog), false);
+    }
+    for (const owner of [{ kind: 'cluster', id: 'cluster-1' }, { kind: 'vm', id: 'vm-1' }, { kind: 'deployment', id: 'app-1' }]) {
+      for (const consumer of [{ kind: 'cluster', id: 'cluster-2' }, { kind: 'deployment', id: 'app-2' }, { kind: 'provider', id: 'cloud' }, { kind: 'service', id: 'app' }]) {
+        const shared = structuredClone(original);
+        shared.protectedInputs['input-1'].owner = owner;
+        shared.protectedInputs['input-1'].consumers.push(consumer);
+        validRemoval(shared);
+        const source = JSON.stringify(shared);
+        writeFileSync(removalValues, source);
+        rmSync(providerLog, { force: true });
+        const blocked = runRemoval(`${guard}\nprintf deleted > '${providerLog}'\n${cleanup}`);
+        assert.notEqual(blocked.status, 0, `${provider}: surviving consumer blocks removal`);
+        assert.equal(existsSync(providerLog), false, 'guard stops before mocked provider deletion');
+        assert.equal(readFileSync(removalValues, 'utf8'), source, 'blocked removal leaves inventory untouched');
+      }
+    }
+    for (const mode of ['ordinary', 'no-consumers', 'already-removed-deployments']) {
+      const selected = structuredClone(original);
+      if (mode === 'no-consumers') delete selected.protectedInputs['input-1'].consumers;
+      if (mode === 'already-removed-deployments') {
+        delete selected.deployments['app-1'];
+        delete selected.storage['state-1'];
+        delete selected.protectedInputs['input-1'].consumers;
+        delete selected.protectedInputs['only-retiring-consumer'].consumers;
+      }
+      validRemoval(selected);
+      writeFileSync(removalValues, JSON.stringify(selected));
+      const result = runRemoval(`${guard}\n${cleanup}`);
+      assert.equal(result.status, 0, `${provider}/${mode}: ${result.stderr}`);
+      const after = yaml(removalValues);
+      validRemoval(after);
+      for (const [section, key] of [['clusters', 'cluster-1'], ['vms', 'vm-1'], ['deployments', 'app-1'],
+        ['protectedInputs', 'input-1'], ['storage', 'state-1'], ['tls', 'issuer-1']]) assert.equal(after[section]?.[key], undefined);
+      assert.equal(after.sshAccess.endpoints['guest-1'], undefined);
+      for (const [section, key] of [['clusters', 'cluster-2'], ['vms', 'vm-2'], ['deployments', 'app-2'],
+        ['protectedInputs', 'input-2'], ['storage', 'state-2'], ['tls', 'issuer-2']]) assert.deepEqual(after[section][key], selected[section][key]);
+      assert.deepEqual(after.sshAccess.endpoints['guest-2'], selected.sshAccess.endpoints['guest-2']);
+      assert.deepEqual(after.sshAccess.identities, selected.sshAccess.identities);
+      assert.deepEqual(after.providers, selected.providers);
+      assert.deepEqual(after.services, selected.services);
+      assert.deepEqual(after.protectedInputs.shared.consumers, [{ kind: 'vm', id: 'vm-2' }]);
+      assert.equal(after.protectedInputs['only-retiring-consumer'].consumers, undefined, 'omit empty consumer list, retain its owner and credential');
+    }
+    const recovery = removalFixture();
+    const observed = n => ({ application: {
+      apiVersion: 'keycloak.bartl.sh/v1alpha2', kind: 'KeycloakApplication', name: 'keycloak',
+      uid: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    }, volumes: [{ claim: 'state', claimUID: `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`,
+      volume: `pvc-${n}` }] });
+    recovery.clusters['cluster-1'].kubeconfig = { context: 'source' };
+    recovery.clusters['cluster-1'].observed = { api: { endpoint: 'https://192.0.2.1:6443' } };
+    recovery.clusters['cluster-2'].kubeconfig = { context: 'target' };
+    recovery.clusters['cluster-2'].observed = { api: { endpoint: 'https://192.0.2.2:6443' } };
+    recovery.deployments['app-1'].observed = observed(1);
+    recovery.deployments['app-2'].observed = observed(3);
+    recovery.operations = { recovery: { points: { app: {
+      selected: { deployment: 'app-1', snapshot: 'selected-snapshot' },
+      unselected: { deployment: 'app-1', snapshot: 'unselected-snapshot' },
+    } }, handoffs: { app: {
+      source: 'app-1', point: 'selected', intendedTarget: 'app-2', retirementMethod: 'ordinary-stop',
+      startedAt: '2026-12-10T12:00:00Z', retiredAt: '2026-12-10T12:01:00Z',
+      target: { deployment: 'app-2', state: 'accepted', observedAt: '2026-12-10T12:02:00Z',
+        recoverySeconds: 120, acceptance: { restrictedAccess: true, outboundIsolation: true, writeRead: true, backupReadback: true } },
+    } } } };
+    validRemoval(recovery);
+    removalEnv.CLUSTER_ID = 'cluster-2';
+    removalEnv.VM_ID = 'vm-2';
+    writeFileSync(removalValues, JSON.stringify(recovery));
+    const targetFirst = runRemoval(`${guard}\n${cleanup}`);
+    assert.equal(targetFirst.status, 0, `${provider}: target-only removal: ${targetFirst.stderr}`);
+    const sourceStillLive = yaml(removalValues);
+    validRemoval(sourceStillLive);
+    assert.equal(sourceStillLive.operations.recovery.handoffs.app.target, undefined);
+    assert.equal(sourceStillLive.operations.recovery.handoffs.app.disposedSource, undefined);
+    assert.deepEqual(sourceStillLive.operations.recovery.points.app, recovery.operations.recovery.points.app);
+    removalEnv.CLUSTER_ID = 'cluster-1';
+    removalEnv.VM_ID = 'vm-1';
+    writeFileSync(removalValues, JSON.stringify(recovery));
+    const sourceRemoval = runRemoval(`${guard}\n${cleanup}`);
+    assert.equal(sourceRemoval.status, 0, `${provider}: source disposal: ${sourceRemoval.stderr}`);
+    const disposed = yaml(removalValues);
+    validRemoval(disposed);
+    const handoff = disposed.operations.recovery.handoffs.app;
+    assert.deepEqual(handoff.target, recovery.operations.recovery.handoffs.app.target);
+    assert.deepEqual(handoff.disposedSource, {
+      disposedAt: handoff.disposedSource.disposedAt, cluster: 'cluster-1', context: 'source',
+      api: 'https://192.0.2.1:6443', namespace: 'app', package: 'app', observed: observed(1),
+    });
+    assert.deepEqual(disposed.operations.recovery.points.app, { selected: recovery.operations.recovery.points.app.selected });
+    removalEnv.CLUSTER_ID = 'cluster-2';
+    removalEnv.VM_ID = 'vm-2';
+    writeFileSync(removalValues, JSON.stringify(disposed));
+    assert.equal(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: final target disposal`);
+    const retired = yaml(removalValues);
+    validRemoval(retired);
+    assert.equal(retired.operations.recovery.handoffs.app.target, undefined);
+    assert.deepEqual(retired.operations.recovery.points.app, disposed.operations.recovery.points.app);
+    assert.deepEqual(retired.operations.recovery.handoffs.app.disposedSource, handoff.disposedSource);
+    assert.deepEqual(retired.clusters ?? {}, {});
+    assert.deepEqual(retired.vms ?? {}, {});
+    removalEnv.CLUSTER_ID = 'cluster-1';
+    removalEnv.VM_ID = 'vm-1';
+    const incomplete = structuredClone(recovery);
+    delete incomplete.deployments['app-1'].observed;
+    // Independent isolation permits absent source observation; ordinary-stop cannot archive it.
+    incomplete.operations.recovery.handoffs.app.retirementMethod = 'independent-isolation';
+    validRemoval(incomplete);
+    writeFileSync(removalValues, JSON.stringify(incomplete));
+    assert.equal(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: independent isolation`);
+    const unconfirmed = structuredClone(incomplete);
+    delete unconfirmed.operations.recovery.handoffs.app.retiredAt;
+    validRemoval(unconfirmed);
+    writeFileSync(removalValues, JSON.stringify(unconfirmed));
+    assert.equal(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: isolation without retirement timestamp`);
+    validRemoval(yaml(removalValues));
+    incomplete.operations.recovery.handoffs.app.retirementMethod = 'ordinary-stop';
+    writeFileSync(removalValues, JSON.stringify(incomplete));
+    const originalRecord = readFileSync(removalValues, 'utf8');
+    assert.notEqual(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: ordinary-stop needs source observation`);
+    assert.equal(readFileSync(removalValues, 'utf8'), originalRecord);
+    if (validateInstallation) {
+      // The opt-in shared validator rejects each dangling reference omitted by the old recipe.
+      for (const path of ['ssh', 'owner', 'consumer', 'storage', 'tls']) {
+        const dangling = removalFixture();
+        delete dangling.clusters['cluster-1'];
+        delete dangling.vms['vm-1'];
+        delete dangling.deployments['app-1'];
+        dangling.sshAccess.endpoints = path === 'ssh' ? { selected: original.sshAccess.endpoints['guest-1'] } : {};
+        dangling.protectedInputs = path === 'owner' ? { selected: { ...original.protectedInputs['input-1'], consumers: undefined } }
+          : path === 'consumer' ? { selected: original.protectedInputs.shared } : {};
+        dangling.storage = path === 'storage' ? { selected: original.storage['state-1'] } : {};
+        dangling.tls = path === 'tls' ? { selected: original.tls['issuer-1'] } : {};
+        const result = validateInstallation(dangling);
+        assert.equal(result.valid, false, `${path}: dangling reference rejected`);
+        assert.ok(result.errors.some(error => error.kind === 'semantic'), JSON.stringify(result.errors));
+      }
+    }
+  }
+  console.log(validateInstallation
+    ? 'PASS: native removal checks and central validator integration.'
+    : 'SKIP: central validator integration (set BARTL_VALIDATOR to its absolute validate-installation.mjs path); native removal checks passed.');
   console.log('PASS: typed inventory derives native DNS01 issuer/webhook and PVC inputs; missing selections stop reconstruction.');
 } finally { rmSync(temporary, { recursive: true, force: true }); }
