@@ -21,13 +21,13 @@ const yaml = file => {
   return JSON.parse(result.stdout);
 };
 try {
-  for (const provider of ['desec', 'united-domains']) {
+  for (const provider of ['hostingde']) {
     const record = { tls: { 'cluster-1': { cluster: 'cluster-1',
       issuer: { name: 'issuer', server: 'https://acme.example/directory', email: 'admin@example.org', accountSecret: 'account', dnsZones: ['example.org'] },
-      webhook: { provider, release: 'webhook', namespace: 'cert-manager', chart: 'chart', version: '1.0.0',
-        groupName: 'acme.example.org', solverName: 'solver', credentialSecret: 'dns-token',
-        credentialKeys: provider === 'desec' ? { token: 'token' } : { publicKey: 'prefix', secretKey: 'secret' },
-        ...(provider === 'united-domains' ? { apiUrl: 'https://dns.example/api', zoneName: 'example.org', repository: 'https://charts.example', imageTag: '1.0.0@sha256:abc' } : {}) } } },
+      webhook: { provider, release: 'webhook', namespace: 'cert-manager', chart: 'cert-manager-lego-webhook', version: '1.6.2',
+        groupName: 'lego.dns-solver', solverName: 'lego-solver', credentialSecret: 'dns-token',
+        credentialKeys: { apiKey: 'HOSTINGDE_API_KEY' },
+        repository: 'https://yxwuxuanl.github.io/cert-manager-lego-webhook/' } } },
       storage: { 'forgejo-state': { deployment: 'app', name: 'state', size: '20Gi', accessModes: ['ReadWriteOnce'], storageClass: 'local-path', volumeMode: 'Filesystem' } },
       deployments: { app: { cluster: 'cluster-1', namespace: 'application' } } };
     writeFileSync(values, JSON.stringify(record));
@@ -37,14 +37,80 @@ try {
     assert.equal(native.spec.acme.server, record.tls['cluster-1'].issuer.server);
     assert.equal(native.spec.acme.email, 'admin@example.org');
     const config = native.spec.acme.solvers[0].dns01.webhook.config;
-    assert.deepEqual(provider === 'desec' ? config.apiKeySecretRef : config.secretKeySecretRef,
-      { name: 'dns-token', key: provider === 'desec' ? 'token' : 'secret' });
-    const webhook = run(`helm() { printf '%s\\n' "$@" > "$CLUSTER_WORK_DIR/helm-args"; }\nexport TLS_SELECTION=cluster-1\n${blocks[1]}\n${blocks[2]}`);
+    assert.deepEqual(config, { provider: 'hostingde', envFrom: { secret: { name: 'dns-token', namespace: 'cert-manager' } } });
+    assert.equal(native.spec.acme.privateKeySecretRef.name, 'account');
+    assert.deepEqual(native.spec.acme.solvers[0].selector, { dnsZones: ['example.org'] });
+    assert.equal(native.spec.acme.solvers[0].dns01.webhook.groupName, 'lego.dns-solver');
+    assert.equal(native.spec.acme.solvers[0].dns01.webhook.solverName, 'lego-solver');
+    const stock = new URL('./fixtures/lego-webhook-1.6.2.stock.yaml', import.meta.url).pathname;
+    env.STOCK_FIXTURE = stock;
+    const webhook = run(`helm() { printf '%s\\n' "$@" > "$CLUSTER_WORK_DIR/helm-args"; cat "$STOCK_FIXTURE"; }\nexport TLS_SELECTION=cluster-1\n${blocks[1]}\n${blocks[2]}`);
     assert.equal(webhook.status, 0, webhook.stderr);
-    assert.match(readFileSync(join(base, 'helm-args'), 'utf8'), /install\nwebhook\nchart\n/);
-    const generated = yaml(join(base, 'dns01-webhook.values.yaml'));
-    assert.deepEqual(generated, provider === 'desec' ? {} : { image: { tag: '1.0.0@sha256:abc' } });
-    const storage = run(blocks[4]);
+    assert.match(readFileSync(join(base, 'helm-args'), 'utf8'), /template\nwebhook\ncert-manager-lego-webhook\n/);
+    assert.deepEqual(yaml(join(base, 'dns01-webhook.values.yaml')), { groupName: 'lego.dns-solver' });
+    const manifest = spawnSync('yq', ['ea', '-o=json', '-I=0', '[.]', join(base, 'dns01-webhook.yaml')], { encoding: 'utf8' });
+    assert.equal(manifest.status, 0, manifest.stderr);
+    const objects = JSON.parse(manifest.stdout);
+    const object = (kind, name) => {
+      const matches = objects.filter(o => o.kind === kind && o.metadata.name === name);
+      assert.equal(matches.length, 1, `${kind}/${name}`);
+      return matches[0];
+    };
+    assert.deepEqual(object('ClusterRole', 'webhook').rules, [
+      { apiGroups: ['authorization.k8s.io'], resources: ['subjectaccessreviews'], verbs: ['create'] },
+      { apiGroups: ['acme.cert-manager.io'], resources: ['challenges'], verbs: ['list', 'watch'] },
+      { apiGroups: ['cert-manager.io'], resources: ['clusterissuers'], resourceNames: ['issuer'], verbs: ['get'] },
+    ]);
+    assert.deepEqual(object('Role', 'webhook-runtime').rules, [
+      { apiGroups: [''], resources: ['secrets'], resourceNames: ['dns-token', 'account'], verbs: ['get'] },
+    ]);
+    assert.equal(object('Role', 'webhook-runtime').metadata.namespace, 'cert-manager');
+    assert.deepEqual(object('Role', 'webhook-authentication').rules, [
+      { apiGroups: [''], resources: ['configmaps'], resourceNames: ['extension-apiserver-authentication'], verbs: ['get', 'list', 'watch'] },
+    ]);
+    assert.equal(object('Role', 'webhook-authentication').metadata.namespace, 'kube-system');
+    for (const suffix of ['runtime', 'authentication']) {
+      const binding = object('RoleBinding', `webhook-${suffix}`);
+      assert.equal(binding.metadata.namespace, suffix === 'runtime' ? 'cert-manager' : 'kube-system');
+      assert.deepEqual(binding.subjects, [{ kind: 'ServiceAccount', name: 'webhook', namespace: 'cert-manager' }]);
+      assert.deepEqual(binding.roleRef, { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: `webhook-${suffix}` });
+    }
+    assert.equal(object('Deployment', 'webhook').spec.template.spec.serviceAccountName, 'webhook');
+    for (const o of objects) {
+      if (['ServiceAccount', 'Service', 'Deployment', 'Certificate', 'Issuer'].includes(o.kind)) {
+        assert.equal(o.metadata.namespace, 'cert-manager', `${o.kind}/${o.metadata.name} placement`);
+      } else if (['ClusterRole', 'ClusterRoleBinding', 'APIService'].includes(o.kind)) {
+        assert.equal(o.metadata.namespace, undefined, `${o.kind}/${o.metadata.name} stays cluster-scoped`);
+      }
+    }
+    const unknownStock = join(base, 'unknown-kind.stock.yaml');
+    writeFileSync(unknownStock, readFileSync(stock, 'utf8') +
+      '\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: unexpected\n');
+    env.STOCK_FIXTURE = unknownStock;
+    assert.notEqual(run(`helm() { cat "$STOCK_FIXTURE"; }\nexport TLS_SELECTION=cluster-1\n${blocks[1]}\n${blocks[2]}`).status, 0,
+      'an unreviewed chart kind must stop rendering');
+    env.STOCK_FIXTURE = stock;
+    for (const o of objects.filter(o => ['Role', 'ClusterRole'].includes(o.kind))) {
+      for (const rule of o.rules) {
+        if (rule.resources.some(r => ['secrets', 'configmaps', '*'].includes(r)) && rule.verbs.some(v => ['get', 'list', 'watch', '*'].includes(v))) {
+          assert.equal(o.kind, 'Role', 'no cluster-wide Secret/configmap read');
+          assert.ok(rule.resourceNames?.length, 'all core read grants are name-limited');
+          if (rule.resources.includes('secrets')) assert.deepEqual(rule.verbs, ['get']);
+        }
+      }
+    }
+    // Execute runtime Secret construction against a synthetic kubectl, never a cluster.
+    env.HOSTINGDE_API_KEY = 'synthetic-runtime-key';
+    const runtime = run(`export TLS_SELECTION=cluster-1\n${blocks[1]}\nkubectl() {
+      printf '%s\\n' "$@" >> "$CLUSTER_WORK_DIR/kubectl-args"
+      for arg in "$@"; do case "$arg" in --from-file=HOSTINGDE_API_KEY=*) cat "\${arg#--from-file=HOSTINGDE_API_KEY=}" > "$CLUSTER_WORK_DIR/runtime-key";; esac; done
+    }\n${blocks[3]}`);
+    assert.equal(runtime.status, 0, runtime.stderr);
+    assert.equal(readFileSync(join(base, 'runtime-key'), 'utf8'), 'synthetic-runtime-key');
+    assert.match(readFileSync(join(base, 'kubectl-args'), 'utf8'), /create\nsecret\ngeneric\ndns-token/);
+    assert.match(readFileSync(join(base, 'kubectl-args'), 'utf8'), /--context\nfixture\napply\n-f\n/,
+      'mixed-namespace manifest apply must not override its explicit namespaces');
+    const storage = run(blocks[5]);
     assert.equal(storage.status, 0, storage.stderr);
     const pvc = yaml(join(base, 'forgejo-state.pvc.yaml'));
     assert.deepEqual(pvc.metadata, { name: 'state', namespace: 'application' });
@@ -52,7 +118,7 @@ try {
     assert.equal(pvc.spec.storageClassName, 'local-path');
     delete record.storage['forgejo-state'];
     writeFileSync(values, JSON.stringify(record));
-    assert.notEqual(run(blocks[4]).status, 0, 'missing claim must stop reconstruction');
+    assert.notEqual(run(blocks[5]).status, 0, 'missing claim must stop reconstruction');
     delete record.tls['cluster-1'];
     writeFileSync(values, JSON.stringify(record));
     assert.notEqual(run(blocks[0]).status, 0, 'missing issuer must stop reconstruction');
@@ -135,8 +201,7 @@ try {
   const store = join(temporary, 'protected-store');
   mkdirSync(store);
   env.PASSWORD_STORE_DIR = store;
-  env.UNITED_DOMAINS_DNS = 'synthetic.prefix-secret';
-  env.DESEC_TOKEN = 'synthetic-provider-token';
+  env.HOSTINGDE_API_KEY = 'synthetic-runtime-token';
   retained.credentials = { passStore: 'protected-store' };
   // WORK_DIR is the sibling installation path for this isolated retention fixture.
   env.WORK_DIR = join(temporary, 'installation');
@@ -151,17 +216,17 @@ try {
   const retainedDNS = run(mockPass + dnsBlocks[1] + dnsBlocks[2]);
   assert.equal(retainedDNS.status, 0, retainedDNS.stderr);
   retained = yaml(values);
-  assert.deepEqual(retained.protectedInputs['cluster-1-dns-api'].destination, { environment: 'UNITED_DOMAINS_DNS' });
-  assert.equal(readFileSync(join(store, 'clusters/cluster-1/dns-api.gpg'), 'utf8'), env.UNITED_DOMAINS_DNS);
-  const retryDNS = run(mockPass + 'export DNS_INPUT_ID=cluster-1-dns-api DNS_CREDENTIAL_ENVIRONMENT=UNITED_DOMAINS_DNS\n' + dnsBlocks[2]);
+  assert.deepEqual(retained.protectedInputs['cluster-1-dns-api'].destination, { environment: 'HOSTINGDE_API_KEY' });
+  assert.equal(readFileSync(join(store, 'clusters/cluster-1/dns-api.gpg'), 'utf8'), env.HOSTINGDE_API_KEY);
+  const retryDNS = run(mockPass + 'export DNS_INPUT_ID=cluster-1-dns-api DNS_CREDENTIAL_ENVIRONMENT=HOSTINGDE_API_KEY\n' + dnsBlocks[2]);
   assert.equal(retryDNS.status, 0, retryDNS.stderr);
-  env.UNITED_DOMAINS_DNS = 'different-synthetic-value';
-  assert.notEqual(run(mockPass + 'export DNS_INPUT_ID=cluster-1-dns-api DNS_CREDENTIAL_ENVIRONMENT=UNITED_DOMAINS_DNS\n' + dnsBlocks[2]).status, 0,
+  env.HOSTINGDE_API_KEY = 'different-synthetic-value';
+  assert.notEqual(run(mockPass + 'export DNS_INPUT_ID=cluster-1-dns-api DNS_CREDENTIAL_ENVIRONMENT=HOSTINGDE_API_KEY\n' + dnsBlocks[2]).status, 0,
     'different source cannot overwrite retained credential');
-  retained.providers.desec = { type: 'desec', scope: { domain: 'example.invalid' }, credentials: { passEntry: 'providers/desec-token' } };
+  retained.providers.hostingde = { type: 'hostingde', scope: { zone: 'example.invalid' }, credentials: { passEntry: 'providers/hostingde-runtime' } };
   writeFileSync(values, JSON.stringify(retained));
   mkdirSync(join(store, 'providers'));
-  writeFileSync(join(store, 'providers/desec-token.gpg'), env.DESEC_TOKEN);
+  writeFileSync(join(store, 'providers/hostingde-runtime.gpg'), env.HOSTINGDE_API_KEY);
   const canonicalDNS = run(mockPass + dnsBlocks[0]);
   assert.equal(canonicalDNS.status, 0, canonicalDNS.stderr);
   assert.deepEqual(yaml(values).protectedInputs, retained.protectedInputs, 'canonical provider token needs no duplicate input binding');

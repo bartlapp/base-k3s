@@ -159,19 +159,19 @@ For a selected application, hand over the actual cluster directory and shared `i
 
 ## Prepare DNS-01 issuance
 
-Choose the section for the hosted DNS zone: [deSEC](#desec) or [united-domains](#united-domains). Both use unmodified upstream cert-manager webhooks and need outbound HTTPS/DNS, not public HTTP-01 ingress. Certificate issuance stays independent of application releases. Before either provider's first runtime installation in a two-store installation, complete [Retain the supplied DNS credential](#retain-the-supplied-dns-credential) below. Standalone operation may instead keep the supplied environment input independently, without a pass store.
+Use [hosting.de](#hostingde) with the unmodified upstream lego webhook. DNS-01 needs outbound HTTPS/DNS, not public HTTP-01 ingress. Certificate issuance stays independent of application releases; independently supplied TLS Secrets remain supported. Before runtime installation in a two-store installation, complete [Retain the supplied DNS credential](#retain-the-supplied-dns-credential). Standalone operation may keep the supplied environment input independently, without a pass store.
 
 ### Retain the supplied DNS credential
 
 Start with the already authorized DNS API value in its provider environment variable, tracing disabled, and the installation's approved encrypted store selected through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#select-the-operating-identity). Do not obtain a new token, initialize recipients or expand provider permissions here. Choose one starting condition.
 
-If the token already has a canonical provider credential reference (for example the registered deSEC provider), select that existing provider and compare its retained bytes. Do not copy it to a cluster entry or `protectedInputs`:
+If the runtime key already has a canonical provider credential reference, select that existing hosting.de provider and compare its retained bytes. Do not copy it to a cluster entry or `protectedInputs`. Use only the DNS runtime key, never a provider administration/operator token:
 
 ```bash
 set +x
 set -euo pipefail
-export DNS_PROVIDER_ENTRY=desec
-export DNS_CREDENTIAL_ENVIRONMENT=DESEC_TOKEN
+export DNS_PROVIDER_ENTRY=hostingde
+export DNS_CREDENTIAL_ENVIRONMENT=HOSTINGDE_API_KEY
 STORE=$(yq -er '.credentials.passStore' "$VALUES")
 test "$PASSWORD_STORE_DIR" = "$(dirname "$WORK_DIR")/$STORE"
 DNS_PASS_ENTRY=$(yq -er '.providers[strenv(DNS_PROVIDER_ENTRY)].credentials.passEntry' "$VALUES")
@@ -180,15 +180,15 @@ pass show "$DNS_PASS_ENTRY" | cmp -s <(printf %s "${!DNS_CREDENTIAL_ENVIRONMENT}
 
 After a successful comparison, continue directly with the selected provider section, skipping new-input registration below. On resumption use that same canonical reference.
 
-For an input without a provider credential owner (such as the supplied united-domains key), choose its source variable and an unused explicit input/entry name once. Inspect `.providers` and `.protectedInputs` first; reuse their responsible retrieval procedure if this input is already bound:
+For an input without a provider credential owner, use an unused explicit input/entry name. Inspect `.providers` and `.protectedInputs` first; reuse the responsible retrieval procedure if this runtime key is already bound. The destination must be `HOSTINGDE_API_KEY`:
 
 ```bash
 set +x
 set -euo pipefail
-export DNS_CREDENTIAL_ENVIRONMENT=UNITED_DOMAINS_DNS  # DESEC_TOKEN for deSEC
+export DNS_CREDENTIAL_ENVIRONMENT=HOSTINGDE_API_KEY
 export DNS_INPUT_ID="$CLUSTER_ID-dns-api"
 export DNS_PASS_ENTRY="clusters/$CLUSTER_ID/dns-api"
-case "$DNS_CREDENTIAL_ENVIRONMENT" in DESEC_TOKEN|UNITED_DOMAINS_DNS) ;; *) exit 1 ;; esac
+test "$DNS_CREDENTIAL_ENVIRONMENT" = HOSTINGDE_API_KEY
 test -n "${!DNS_CREDENTIAL_ENVIRONMENT}"
 yq -e '.protectedInputs[strenv(DNS_INPUT_ID)] == null' "$VALUES" >/dev/null
 yq -i '.protectedInputs[strenv(DNS_INPUT_ID)] = {
@@ -215,165 +215,48 @@ fi
 
 On resumption, do not recreate the binding: select its retained `DNS_INPUT_ID` and use the shared [protected-input retrieval](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#retrieve-protected-inputs) before the provider procedure. Runtime Kubernetes Secrets are copies, not custody. Continue with the selected provider below.
 
-### deSEC
+### hosting.de
 
-Start with cert-manager installed, explicit cluster access (`KUBECONFIG`, `KUBE_CONTEXT`), Helm, kubectl and a supplied `DESEC_TOKEN` environment variable authorized for the existing zone. Keep tracing off. Inspect the existing zone and RRsets through deSEC before selecting unused certificate names; never recreate a zone or change delegation/DNSSEC. In the disposable ACME environment, select the supplied token with `export DESEC_TOKEN="$DESEC_FKE_SYSTEMS_ROOT"`.
-For a two-store installation, first [retain the supplied DNS credential](#retain-the-supplied-dns-credential) with `DNS_CREDENTIAL_ENVIRONMENT=DESEC_TOKEN` before any provider or runtime use; return here after its comparison succeeds. A standalone supplied-input caller may skip encrypted retention.
+Start in the cluster's workstation Bash shell with cert-manager installed, explicit `KUBECONFIG`/`KUBE_CONTEXT`, Helm, kubectl, Mike Farah yq v4, jq and dig. Supply only the authorized zone-scoped runtime credential as `HOSTINGDE_API_KEY`; never use a provider operator/admin token in Kubernetes. Keep tracing off. Complete encrypted retention above first for the two-store path. Verify the selected zone's authoritative servers and public delegation agree before issuing: a zone visible through the API alone is not public DNS. Do not recreate zones or change delegation/DNSSEC here.
 
-Select the authorized service suffix and ACME server once. Keep caller-supplied values; for a disposable exercise use staging and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/README.md#prepare-test-client-trust):
+The [upstream source at 56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e](https://github.com/yxwuxuanl/cert-manager-lego-webhook/tree/56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e) supplies chart 1.6.2 and lego provider `hostingde`. Its [configuration](https://github.com/yxwuxuanl/cert-manager-lego-webhook/blob/56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e/internal/solver/config.go) accepts `envFrom.secret`; omit solver `envs` entirely because even an empty map takes precedence over the Secret. The stock chart grants broad Secret/configmap reads. **Never install it directly.** Render locally and replace its webhook role before any apply, as below. No fork or custom webhook binary is required.
+
+The solver reconstructs key authorization from the selected issuer's ACME account private key. Consequently this integration exposes exactly that account Secret, as well as the DNS runtime Secret, to the webhook. Its informer also lists/watches Challenges in all namespaces. The procedure grants neither Secret listing nor arbitrary Secret/configmap reads, nor namespaced Issuer access. Use one selected ClusterIssuer and its account only. The cert-manager cluster-resource namespace must be the webhook namespace (`cert-manager` in this recipe); inspect the cert-manager deployment's arguments and stop if configured differently. Do not silently expand privileges to compensate.
+
+Choose the authorized service suffix and ACME server once; keep caller-supplied values. Use staging for a disposable exercise and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/README.md#prepare-test-client-trust), never disabled TLS verification. This recipe has not yet been validated through live cert-manager issuance with hosting.de; registration Ready alone does not qualify it.
 
 ```bash
-export DNS_SUFFIX=lab.example.org
-export ACME_SERVER=https://acme-v02.api.letsencrypt.org/directory
+set +x
+set -euo pipefail
+: "${DNS_SUFFIX:?Select the authorized service suffix hosted in the delegated zone}"
+export DNS_SUFFIX
+export ACME_SERVER=${ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
 # Disposable tests instead:
 # export ACME_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory
-: "${DESEC_TOKEN:?Supply the authorized deSEC token in the environment}"
-if [ -n "${VALUES:-}" ]; then
-  yq -e '.tls[strenv(CLUSTER_ID)] == null' "$VALUES" >/dev/null
-  yq -i '.tls[strenv(CLUSTER_ID)] = {
-    "cluster":strenv(CLUSTER_ID),
-    "issuer":{"name":"letsencrypt-dns01","server":strenv(ACME_SERVER),
-      "accountSecret":"letsencrypt-dns01-account","dnsZones":[strenv(DNS_SUFFIX)]},
-    "webhook":{"provider":"desec","release":"desec-webhook","namespace":"cert-manager",
-      "chart":"oci://ghcr.io/pr0ton11/helm/cert-manager-desec-webhook","version":"0.1.7",
-      "groupName":"acme.pr0ton11.github.com","solverName":"desec",
-      "credentialSecret":"desec-token","credentialKeys":{"token":"token"}}
-  }' "$VALUES"
-fi
-helm install desec-webhook oci://ghcr.io/pr0ton11/helm/cert-manager-desec-webhook \
-  --version 0.1.7 --namespace cert-manager --kube-context "$KUBE_CONTEXT" \
-  --wait=legacy --timeout=5m
-kubectl --context "$KUBE_CONTEXT" -n cert-manager create secret generic desec-token \
-  --from-file=token=<(printf %s "$DESEC_TOKEN")
-kubectl --context "$KUBE_CONTEXT" create -f - <<EOF
-apiVersion: cert-manager.io/v1
-kind: ClusterIssuer
-metadata:
-  name: letsencrypt-dns01
-spec:
-  acme:
-    server: $ACME_SERVER
-    privateKeySecretRef:
-      name: letsencrypt-dns01-account
-    solvers:
-      - selector:
-          dnsZones: ["$DNS_SUFFIX"]
-        dns01:
-          webhook:
-            groupName: acme.pr0ton11.github.com
-            solverName: desec
-            config:
-              apiKeySecretRef:
-                name: desec-token
-                key: token
-EOF
-kubectl --context "$KUBE_CONTEXT" wait clusterissuer/letsencrypt-dns01 \
-  --for=condition=Ready --timeout=2m
+: "${HOSTINGDE_API_KEY:?Supply the authorized DNS runtime credential}"
+dig +trace "$DNS_SUFFIX" SOA
 ```
 
-The [maintained upstream integration](https://github.com/pr0ton11/cert-manager-desec-webhook/tree/v0.1.7) owns challenge presentation, retries and cleanup. The chart grants access to the named credential Secret. The selector limits challenge selection, not the token's provider permissions. Keep other TXT values intact and use distinct run-owned names for tests.
-
-Continue at [Prepare an application certificate](#prepare-an-application-certificate). Registration Ready is not DNS-01 success; the first Certificate exercises the provider. On resumption inspect `helm list -n cert-manager --kube-context "$KUBE_CONTEXT"` and `kubectl get clusterissuer letsencrypt-dns01 --context "$KUBE_CONTEXT" -o yaml`; do not recreate the webhook or change the issuer's CA to retry a failure. Retain the selected issuer configuration and independent token custody. Runtime Secret deletion belongs after challenge cleanup.
-
-### united-domains
-
-Run this once in the workstation's Bash shell for a cluster with cert-manager already installed. An equivalent Kubernetes cluster can use this section without repeating Base provisioning. Supply `KUBE_CONTEXT`, Helm, kubectl, jq, curl, dig and OpenSSL 3, cluster-admin access, and the united-domains API key as `UNITED_DOMAINS_DNS` in the environment. Keep shell tracing off. The key must permit the selected DNS records; do not change its permissions here.
-For a two-store installation, first [retain the supplied DNS credential](#retain-the-supplied-dns-credential) with `DNS_CREDENTIAL_ENVIRONMENT=UNITED_DOMAINS_DNS` before the API lookup below or runtime installation; return here after its comparison succeeds. A standalone supplied-input caller may skip encrypted retention.
-
-This path uses the unmodified upstream [fabmade webhook](https://github.com/fabmade/cert-manager-webhook-ionos/tree/cert-manager-webhook-ionos-1.3.1) with united-domains' compatible DNS API. Its chart grants the webhook cluster-wide Secret read access. Install it only in a cluster where that grant is approved. DNS-01 needs outbound HTTPS and DNS, not public inbound port 80 or 443. Application admission remains a separate firewall/ingress decision.
-
-Choose the hosted zone, the authorized service suffix within it and the ACME server once. If a calling walkthrough already supplies these values, keep them instead of the examples below. For a test use Let's Encrypt staging and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/README.md#prepare-test-client-trust); never disable certificate or hostname verification. Keep an existing issuer's choices when resuming.
+In an inventory-backed installation, retain this new selection once, validate it with the [installation validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record), then continue below. On resumption reuse the existing selection, not this registration block:
 
 ```bash
-export DNS_ZONE=example.org
-export DNS_SUFFIX=lab.example.org
-export ACME_SERVER=https://acme-v02.api.letsencrypt.org/directory
-# For a disposable test instead:
-# export ACME_SERVER=https://acme-staging-v02.api.letsencrypt.org/directory
-DNS_API=https://dnsapi.united-domains.de/dns/v1
-: "${UNITED_DOMAINS_DNS:?Supply the united-domains API key in the environment}"
-ZONE_ID=$(printf 'header = "X-API-Key: %s"\n' "$UNITED_DOMAINS_DNS" |
-  curl --config - --fail --silent --show-error "$DNS_API/zones" |
-  jq -er --arg zone "$DNS_ZONE" '.[] | select(.name == $zone) | .id')
-printf 'header = "X-API-Key: %s"\n' "$UNITED_DOMAINS_DNS" |
-  curl --config - --fail --silent --show-error "$DNS_API/zones/$ZONE_ID" |
-  jq '.records[] | {id,name,type,content}'
-dig "$DNS_ZONE" NS +short
+yq -e '.tls[strenv(CLUSTER_ID)] == null' "$VALUES" >/dev/null
+yq -i '.tls[strenv(CLUSTER_ID)] = {
+  "cluster":strenv(CLUSTER_ID),
+  "issuer":{"name":"letsencrypt-dns01","server":strenv(ACME_SERVER),
+    "accountSecret":"letsencrypt-dns01-account","dnsZones":[strenv(DNS_SUFFIX)]},
+  "webhook":{"provider":"hostingde","release":"hostingde-webhook","namespace":"cert-manager",
+    "chart":"cert-manager-lego-webhook","repository":"https://yxwuxuanl.github.io/cert-manager-lego-webhook/",
+    "version":"1.6.2","groupName":"lego.dns-solver","solverName":"lego-solver",
+    "credentialSecret":"hostingde-dns-runtime","credentialKeys":{"apiKey":"HOSTINGDE_API_KEY"}}
+}' "$VALUES"
 ```
 
-Inspect the existing records and delegation. The service names must be hosted in this zone, not beneath a delegation to another provider. Preserve unrelated records. The upstream solver's cleanup selects TXT records by name, not challenge value: use exclusive `_acme-challenge` names without unrelated TXT values or concurrent issuers. Do not request wildcard and apex certificates sharing a challenge name concurrently. If that exclusivity cannot be provided, this upstream path is unsuitable.
-
-For a new issuer, install the upstream chart and copy the two components of the supplied `prefix.secret` key directly into a runtime Secret. No credential appears in command arguments or source:
-
-```bash
-if [ -n "${VALUES:-}" ]; then
-  yq -e '.tls[strenv(CLUSTER_ID)] == null' "$VALUES" >/dev/null
-  yq -i '.tls[strenv(CLUSTER_ID)] = {
-    "cluster":strenv(CLUSTER_ID),
-    "issuer":{"name":"letsencrypt-dns01","server":strenv(ACME_SERVER),
-      "accountSecret":"letsencrypt-dns01-account","dnsZones":[strenv(DNS_SUFFIX)]},
-    "webhook":{"provider":"united-domains","release":"cert-manager-webhook-ionos","namespace":"cert-manager",
-      "chart":"cert-manager-webhook-ionos","repository":"https://fabmade.github.io/cert-manager-webhook-ionos",
-      "version":"1.3.1","imageTag":"1.3.1@sha256:66d80f09fd8e922829fe0abed6c46dc4c40e718fd0286aa9fa403ce48a7a5217",
-      "groupName":"acme.fabmade.de","solverName":"ionos",
-      "apiUrl":"https://dnsapi.united-domains.de/dns/v1","zoneName":strenv(DNS_ZONE),
-      "credentialSecret":"ionos-secret","credentialKeys":{"publicKey":"IONOS_PUBLIC_PREFIX","secretKey":"IONOS_SECRET"}}
-  }' "$VALUES"
-fi
-helm install cert-manager-webhook-ionos cert-manager-webhook-ionos \
-  --repo https://fabmade.github.io/cert-manager-webhook-ionos --version 1.3.1 \
-  --kube-context "$KUBE_CONTEXT" --namespace cert-manager \
-  --set-string image.tag=1.3.1@sha256:66d80f09fd8e922829fe0abed6c46dc4c40e718fd0286aa9fa403ce48a7a5217 \
-  --wait=legacy --timeout 5m
-kubectl --context "$KUBE_CONTEXT" -n cert-manager create secret generic ionos-secret \
-  --from-file=IONOS_PUBLIC_PREFIX=<(printf %s "${UNITED_DOMAINS_DNS%%.*}") \
-  --from-file=IONOS_SECRET=<(printf %s "${UNITED_DOMAINS_DNS#*.}")
-kubectl --context "$KUBE_CONTEXT" create -f - <<EOF
-apiVersion: cert-manager.io/v1
-kind: ClusterIssuer
-metadata:
-  name: letsencrypt-dns01
-spec:
-  acme:
-    server: $ACME_SERVER
-    privateKeySecretRef:
-      name: letsencrypt-dns01-account
-    solvers:
-      - selector:
-          dnsZones: ["$DNS_SUFFIX"]
-        dns01:
-          webhook:
-            groupName: acme.fabmade.de
-            solverName: ionos
-            config:
-              apiUrl: https://dnsapi.united-domains.de/dns/v1
-              zoneName: $DNS_ZONE
-              publicKeySecretRef:
-                name: ionos-secret
-                key: IONOS_PUBLIC_PREFIX
-              secretKeySecretRef:
-                name: ionos-secret
-                key: IONOS_SECRET
-EOF
-kubectl --context "$KUBE_CONTEXT" wait clusterissuer/letsencrypt-dns01 \
-  --for=condition=Ready --timeout=2m
-```
-
-Issuer Ready confirms ACME registration, not DNS validation. The first application certificate exercises the provider. Retain the selected issuer configuration with the installation's ordinary configuration and keep the original credential independently available. `ionos-secret` is only a runtime copy. Do not install another webhook or regenerate an account when resuming.
-
-For an existing cluster, inspect the retained configuration instead:
-
-```bash
-helm --kube-context "$KUBE_CONTEXT" -n cert-manager list
-kubectl --context "$KUBE_CONTEXT" get clusterissuer letsencrypt-dns01 -o yaml
-kubectl --context "$KUBE_CONTEXT" -n cert-manager get deployment cert-manager-webhook-ionos
-```
-
-For deliberate changes in an inventory-backed installation, edit the selected `tls` fields and derive the native issuer below. Changing its server is a CA/account change, not application configuration. Keep production and staging choices distinct; do not change an issuer merely to retry a failed challenge. A standalone operator without inventory retains the supplied native configuration independently and can use `kubectl edit clusterissuer letsencrypt-dns01 --context "$KUBE_CONTEXT"`.
+A standalone operator may supply an equivalent nonsecret record as `VALUES` and select `CLUSTER_ID`/`CLUSTER_WORK_DIR` explicitly; no pass store or Base provisioning is required. Retain that record independently. Do not put credentials in it. Application/firewall admission remains separate from issuance.
 
 ### Derive retained issuer and storage inputs
 
-The inventory-backed path retains typed `tls` selections before native installation. Bind the DNS API's protected input explicitly to its cluster owner, purpose and environment destination through the [protected-input procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#retain-a-protected-input); never infer a pass entry or retain the key in TLS values. On resumption select `TLS_SELECTION` from the record, not from filenames. A missing selection blocks reconstruction; do not recreate an account to compensate.
+Select `TLS_SELECTION` from the retained record. Bind credential custody either to its canonical provider reference or to the explicit protected-input binding above, whose destination is `HOSTINGDE_API_KEY`. Missing selections block reconstruction. These blocks only derive local native inputs until the explicit apply steps.
 
 ```bash
 set -euo pipefail
@@ -382,46 +265,132 @@ test "$(yq -er '.tls[strenv(TLS_SELECTION)].cluster' "$VALUES")" = "$CLUSTER_ID"
 yq -o=json '.tls[strenv(TLS_SELECTION)]' "$VALUES" |
   jq -e '
     .issuer as $i | .webhook as $w |
+    if $w.provider != "hostingde" or $w.credentialKeys != {apiKey:"HOSTINGDE_API_KEY"}
+    then error("Unsupported DNS01 provider or credential key") else
     {apiVersion:"cert-manager.io/v1",kind:"ClusterIssuer",metadata:{name:$i.name},
      spec:{acme:({server:$i.server,privateKeySecretRef:{name:$i.accountSecret},
        solvers:[{selector:{dnsZones:$i.dnsZones},dns01:{webhook:{
          groupName:$w.groupName,solverName:$w.solverName,
-         config:(if $w.provider == "desec" then
-           {apiKeySecretRef:{name:$w.credentialSecret,key:$w.credentialKeys.token}}
-         elif $w.provider == "united-domains" then
-           {apiUrl:$w.apiUrl,zoneName:$w.zoneName,
-            publicKeySecretRef:{name:$w.credentialSecret,key:$w.credentialKeys.publicKey},
-            secretKeySecretRef:{name:$w.credentialSecret,key:$w.credentialKeys.secretKey}}
-         else error("Unsupported DNS01 provider") end)}}}]} +
-       (if $i.email then {email:$i.email} else {} end))}}' |
+         config:{provider:"hostingde",envFrom:{secret:{
+           name:$w.credentialSecret,namespace:$w.namespace}}}}}}]} +
+       (if $i.email then {email:$i.email} else {} end))}} end' |
   yq -P > "$CLUSTER_WORK_DIR/dns01-issuer.yaml"
 ```
 
-Read the native Helm arguments and derive webhook values from the same selection. This only reconstructs local inputs; it does not change a running webhook:
+Read native Helm arguments and derive values from the same selection. The chart version and group/solver below are the reviewed integration, not compatibility switches:
 
 ```bash
+export WEBHOOK_RELEASE WEBHOOK_NAMESPACE DNS_CREDENTIAL_SECRET ACME_ACCOUNT_SECRET ISSUER_NAME
 WEBHOOK_RELEASE=$(yq -er '.tls[strenv(TLS_SELECTION)].webhook.release' "$VALUES")
 WEBHOOK_CHART=$(yq -er '.tls[strenv(TLS_SELECTION)].webhook.chart' "$VALUES")
 WEBHOOK_VERSION=$(yq -er '.tls[strenv(TLS_SELECTION)].webhook.version' "$VALUES")
 WEBHOOK_NAMESPACE=$(yq -er '.tls[strenv(TLS_SELECTION)].webhook.namespace' "$VALUES")
-WEBHOOK_REPOSITORY=$(yq -r '.tls[strenv(TLS_SELECTION)].webhook.repository // ""' "$VALUES")
-HELM_REPOSITORY=()
-if [ -n "$WEBHOOK_REPOSITORY" ]; then HELM_REPOSITORY=(--repo "$WEBHOOK_REPOSITORY"); fi
-yq -o=json '.tls[strenv(TLS_SELECTION)].webhook' "$VALUES" |
-  jq -e 'if .imageTag then {image:{tag:.imageTag}} else {} end' |
-  yq -P > "$CLUSTER_WORK_DIR/dns01-webhook.values.yaml"
+WEBHOOK_REPOSITORY=$(yq -er '.tls[strenv(TLS_SELECTION)].webhook.repository' "$VALUES")
+DNS_CREDENTIAL_SECRET=$(yq -er '.tls[strenv(TLS_SELECTION)].webhook.credentialSecret' "$VALUES")
+ACME_ACCOUNT_SECRET=$(yq -er '.tls[strenv(TLS_SELECTION)].issuer.accountSecret' "$VALUES")
+ISSUER_NAME=$(yq -er '.tls[strenv(TLS_SELECTION)].issuer.name' "$VALUES")
+test "$WEBHOOK_CHART" = cert-manager-lego-webhook
+test "$WEBHOOK_VERSION" = 1.6.2
+test "$WEBHOOK_REPOSITORY" = https://yxwuxuanl.github.io/cert-manager-lego-webhook/
+test "$(yq -er '.tls[strenv(TLS_SELECTION)].webhook.groupName' "$VALUES")" = lego.dns-solver
+test "$(yq -er '.tls[strenv(TLS_SELECTION)].webhook.solverName' "$VALUES")" = lego-solver
+test "$DNS_CREDENTIAL_SECRET" != "$ACME_ACCOUNT_SECRET"
+printf '%s\n' 'groupName: lego.dns-solver' > "$CLUSTER_WORK_DIR/dns01-webhook.values.yaml"
 ```
 
-Only when preparing a target without this webhook, restore its runtime credential Secret from the explicit protected binding, then install:
+Render the unmodified chart locally. Refuse unknown API/kind pairs, then stamp the selected namespace on every known namespaced chart object: ServiceAccount, Service, Deployment, Certificate and Issuer. Replace the entire webhook ClusterRole, not just its first rule. Append namespace-scoped, name-limited roles for credentials and delegated API-server authentication. The latter allows only the standard `extension-apiserver-authentication` ConfigMap in `kube-system`; its name-filtered list/watch supports the API-server authentication controller. Apply the mixed-namespace final manifest without a namespace override.
 
 ```bash
-helm install "$WEBHOOK_RELEASE" "$WEBHOOK_CHART" "${HELM_REPOSITORY[@]}" \
-  --version "$WEBHOOK_VERSION" --namespace "$WEBHOOK_NAMESPACE" \
-  --kube-context "$KUBE_CONTEXT" --values "$CLUSTER_WORK_DIR/dns01-webhook.values.yaml" \
-  --wait=legacy --timeout=5m
+helm template "$WEBHOOK_RELEASE" "$WEBHOOK_CHART" \
+  --repo "$WEBHOOK_REPOSITORY" --version "$WEBHOOK_VERSION" \
+  --namespace "$WEBHOOK_NAMESPACE" --values "$CLUSTER_WORK_DIR/dns01-webhook.values.yaml" \
+  > "$CLUSTER_WORK_DIR/dns01-webhook.stock.yaml"
+yq ea -e '[select(.kind == "ClusterRole" and .metadata.name == strenv(WEBHOOK_RELEASE))] | length == 1' \
+  "$CLUSTER_WORK_DIR/dns01-webhook.stock.yaml" >/dev/null
+yq ea -e '[select((
+  (.apiVersion == "v1" and (.kind == "ServiceAccount" or .kind == "Service")) or
+  (.apiVersion == "apps/v1" and .kind == "Deployment") or
+  (.apiVersion == "cert-manager.io/v1" and (.kind == "Certificate" or .kind == "Issuer")) or
+  (.apiVersion == "rbac.authorization.k8s.io/v1" and (.kind == "ClusterRole" or .kind == "ClusterRoleBinding")) or
+  (.apiVersion == "apiregistration.k8s.io/v1" and .kind == "APIService")
+) | not)] | length == 0' "$CLUSTER_WORK_DIR/dns01-webhook.stock.yaml" >/dev/null
+yq '(select(.kind == "ClusterRole" and .metadata.name == strenv(WEBHOOK_RELEASE)).rules) = [
+  {"apiGroups":["authorization.k8s.io"],"resources":["subjectaccessreviews"],"verbs":["create"]},
+  {"apiGroups":["acme.cert-manager.io"],"resources":["challenges"],"verbs":["list","watch"]},
+  {"apiGroups":["cert-manager.io"],"resources":["clusterissuers"],"resourceNames":[strenv(ISSUER_NAME)],"verbs":["get"]}
+]' "$CLUSTER_WORK_DIR/dns01-webhook.stock.yaml" |
+  yq '(select(.kind == "ServiceAccount" or .kind == "Service" or .kind == "Deployment" or
+    .kind == "Certificate" or .kind == "Issuer").metadata.namespace) = strenv(WEBHOOK_NAMESPACE)' \
+  > "$CLUSTER_WORK_DIR/dns01-webhook.yaml"
+cat >> "$CLUSTER_WORK_DIR/dns01-webhook.yaml" <<EOF
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: $WEBHOOK_RELEASE-runtime
+  namespace: $WEBHOOK_NAMESPACE
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["$DNS_CREDENTIAL_SECRET", "$ACME_ACCOUNT_SECRET"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: $WEBHOOK_RELEASE-runtime
+  namespace: $WEBHOOK_NAMESPACE
+subjects:
+  - kind: ServiceAccount
+    name: $WEBHOOK_RELEASE
+    namespace: $WEBHOOK_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: $WEBHOOK_RELEASE-runtime
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: $WEBHOOK_RELEASE-authentication
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["extension-apiserver-authentication"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: $WEBHOOK_RELEASE-authentication
+  namespace: kube-system
+subjects:
+  - kind: ServiceAccount
+    name: $WEBHOOK_RELEASE
+    namespace: $WEBHOOK_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: $WEBHOOK_RELEASE-authentication
+EOF
 ```
 
-Once the selected webhook is available (or already exists for a deliberate issuer change), apply the derived issuer:
+Inspect the final manifest's roles and bindings before applying; never apply `dns01-webhook.stock.yaml`. No broad read grant is installed even temporarily. Keep the final render as the upgrade path too: never run `helm install` or `helm upgrade` against the stock chart. Rendered objects are managed by kubectl, not by a Helm release. Do not change chart versions without reviewing their source and rerunning the RBAC fixtures.
+
+Only when preparing a target without this webhook, retrieve the retained runtime key through its responsible custody reference, create its runtime copy, then apply the restricted render:
+
+```bash
+set +x
+: "${HOSTINGDE_API_KEY:?Retrieve the retained DNS runtime credential}"
+kubectl --context "$KUBE_CONTEXT" -n "$WEBHOOK_NAMESPACE" create secret generic "$DNS_CREDENTIAL_SECRET" \
+  --from-file=HOSTINGDE_API_KEY=<(printf %s "$HOSTINGDE_API_KEY")
+kubectl --context "$KUBE_CONTEXT" apply -f "$CLUSTER_WORK_DIR/dns01-webhook.yaml"
+kubectl --context "$KUBE_CONTEXT" -n "$WEBHOOK_NAMESPACE" rollout status deployment/"$WEBHOOK_RELEASE" --timeout=5m
+kubectl --context "$KUBE_CONTEXT" wait apiservice/v1alpha1.lego.dns-solver --for=condition=Available --timeout=2m
+```
+
+Apply the derived issuer only after the webhook is available (or for a deliberate issuer change). Its account Secret is created by cert-manager, not copied from another cluster. Changing the server is a CA/account decision, not a way to retry a failed challenge:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" apply -f "$CLUSTER_WORK_DIR/dns01-issuer.yaml"
@@ -429,7 +398,11 @@ kubectl --context "$KUBE_CONTEXT" wait clusterissuer/"$(yq -er '.tls[strenv(TLS_
   --for=condition=Ready --timeout=2m
 ```
 
-Do not retain native issuer/webhook values as another authority. Ignore derived `dns01-issuer.yaml` and `dns01-webhook.values.yaml` in installation Git.
+Issuer Ready confirms ACME registration, not DNS validation. Continue with [Prepare an application certificate](#prepare-an-application-certificate), then [renewal and endpoint adoption](#check-renewal-and-endpoint-adoption). Check authoritative and public TXT answers during the Challenge and confirm its value is removed afterwards without removing unrelated values. On failure inspect CertificateRequest, Order, Challenge and webhook logs, preserve the account and fix DNS/permissions; do not recreate the issuer or widen grants. On resumption inspect the selected deployment, ClusterIssuer and Roles, and reuse custody rather than recreating the runtime Secret.
+
+For teardown, stop certificate consumers and wait for all in-flight Challenges to clean up before deleting the runtime credential or webhook. Verify run-owned TXT values are absent at every authoritative server and through public recursion, preserving pre-existing values. Delete only the selected run's Certificate/TLS Secrets and webhook objects; do not delete shared issuers/accounts or unrelated DNS. Retain the encrypted runtime credential until its authorized lifetime ends.
+
+Do not retain generated manifests as another authority. Ignore derived `dns01-issuer.yaml`, `dns01-webhook.values.yaml`, `dns01-webhook.stock.yaml` and `dns01-webhook.yaml` in installation Git.
 
 For each application-owned external PVC, retain `storage.<selection>` with `deployment`, `name`, `size`, `accessModes`, optional `storageClass` and `volumeMode`; deployment owns its cluster and namespace. Do not infer claims from existing files or inspect live claims as permission to resize them. Select one retained claim and derive its native input before the owning package's ordinary procedure:
 

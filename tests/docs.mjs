@@ -73,10 +73,10 @@ assert.match(firstAccess, /#retain-first-or-existing-native-access/,
 for (const anchor of ['prepare-dns-01-issuance', 'prepare-an-application-certificate', 'check-renewal-and-endpoint-adoption']) {
   assert.ok(headings(common).has(anchor), `Missing certificate handoff ${anchor}`);
 }
-assert.match(common, /https:\/\/dnsapi\.united-domains\.de\/dns\/v1/);
-assert.match(common, /--repo https:\/\/fabmade\.github\.io\/cert-manager-webhook-ionos --version 1\.3\.1/);
-assert.match(common, /--from-file=IONOS_PUBLIC_PREFIX=<\(printf %s "\$\{UNITED_DOMAINS_DNS%%\.\*\}"\)/);
-assert.match(common, /--from-file=IONOS_SECRET=<\(printf %s "\$\{UNITED_DOMAINS_DNS#\*\.\}"\)/);
+assert.match(common, /https:\/\/yxwuxuanl\.github\.io\/cert-manager-lego-webhook\//);
+assert.match(common, /test "\$WEBHOOK_VERSION" = 1\.6\.2/);
+assert.match(common, /--from-file=HOSTINGDE_API_KEY=<\(printf %s "\$HOSTINGDE_API_KEY"\)/);
+assert.doesNotMatch(common, /DESEC_TOKEN|UNITED_DOMAINS_DNS|ionos-secret|apiKeySecretRef/);
 assert.match(common, /cmctl renew "\$TLS_SECRET"/);
 assert.match(common, /-verify_hostname "\$TLS_HOST" -verify_return_error/);
 assert.doesNotMatch(common, /tlsManaged|tls\.managed|tls\.acmeServer/);

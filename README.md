@@ -50,7 +50,7 @@ Choose the customer, installation, authorized DNS suffix and absolute storage ro
 # Choose these once
 export CUSTOMER_ID=acme
 export INSTALLATION_ID="$CUSTOMER_ID"
-export BASE_DOMAIN=acme.fke.systems
+export BASE_DOMAIN=lab.example.org
 export WORK_DIR_ROOT="$HOME/bartl"
 
 # Derived paths
@@ -95,7 +95,7 @@ New VMs use `<customer>-cNn1` as their provider name, guest hostname and initial
 
 ## Install K3s
 
-After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Applications consume configured TLS Secrets. Prepare separate [DNS-01 issuance](docs/k3s.md#prepare-dns-01-issuance) with the maintained upstream integration for deSEC or united-domains, then [each application certificate](docs/k3s.md#prepare-an-application-certificate). Independently supplied certificates remain supported.
+After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Applications consume configured TLS Secrets. Prepare separate [DNS-01 issuance](docs/k3s.md#prepare-dns-01-issuance) through hosting.de and the upstream lego webhook with restricted rendered RBAC, then [each application certificate](docs/k3s.md#prepare-an-application-certificate). Independently supplied certificates remain supported.
 
 ## Reconstruct working selectors
 

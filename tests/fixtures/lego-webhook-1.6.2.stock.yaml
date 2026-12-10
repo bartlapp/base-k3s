@@ -1,0 +1,240 @@
+# Offline helm template fixture; source 56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e, chart 1.6.2.
+# Never apply this stock RBAC. tests/inventory.mjs executes the documented restriction.
+---
+# Source: cert-manager-lego-webhook/templates/rbac.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: webhook
+
+
+---
+# Source: cert-manager-lego-webhook/templates/rbac.yaml
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: webhook
+rules:
+  - verbs:
+      - get
+      - list
+      - watch
+    resources:
+      - secrets
+      - configmaps
+    apiGroups:
+      - ''
+  - verbs:
+      - create
+    resources:
+      - subjectaccessreviews
+    apiGroups:
+      - authorization.k8s.io
+  - verbs:
+      - watch
+      - list
+    resources:
+      - challenges
+    apiGroups:
+      - acme.cert-manager.io
+  - verbs:
+      - get
+      - list
+    resources:
+      - issuers
+      - clusterissuers
+    apiGroups:
+      - cert-manager.io
+
+---
+# Source: cert-manager-lego-webhook/templates/rbac.yaml
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: webhook-cert-manager
+rules:
+  - apiGroups:
+      - lego.dns-solver
+    resources:
+      - '*'
+    verbs:
+      - create
+
+
+---
+# Source: cert-manager-lego-webhook/templates/rbac.yaml
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: webhook-cert-manager
+subjects:
+  - kind: ServiceAccount
+    name: cert-manager
+    namespace: cert-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: webhook-cert-manager
+
+---
+# Source: cert-manager-lego-webhook/templates/rbac.yaml
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: webhook
+subjects:
+  - kind: ServiceAccount
+    name: webhook
+    namespace: cert-manager
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: webhook
+---
+# Source: cert-manager-lego-webhook/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook
+spec:
+  selector:
+    app: webhook
+  ports:
+    - protocol: TCP
+      port: 443
+      targetPort: https
+      name: https
+  type: ClusterIP
+---
+# Source: cert-manager-lego-webhook/templates/webhook.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webhook
+  labels:
+    app: webhook
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: webhook
+  template:
+    metadata:
+      name: webhook
+      labels:
+        app: webhook
+    spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: tls
+          secret:
+            secretName: webhook
+      serviceAccountName: webhook
+      containers:
+        - name: webhook
+          image: "ghcr.io/yxwuxuanl/cert-manager-lego-webhook:v1.6.2"
+          imagePullPolicy: IfNotPresent
+          volumeMounts:
+            - mountPath: /tls
+              name: tls
+          env:
+            - name: GROUP_NAME
+              value: lego.dns-solver
+            - name: LEGO_DISABLE_CNAME_SUPPORT
+              value: "true"
+          args:
+            - --tls-cert-file=/tls/tls.crt
+            - --tls-private-key-file=/tls/tls.key
+            - --secure-port=8443
+          ports:
+            - containerPort: 8443
+              name: https
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+          readinessProbe:
+            httpGet:
+              port: https
+              path: /healthz
+              scheme: HTTPS
+            initialDelaySeconds: 10
+            successThreshold: 1
+            failureThreshold: 5
+            timeoutSeconds: 5
+            periodSeconds: 4
+      restartPolicy: Always
+
+---
+# Source: cert-manager-lego-webhook/templates/apiservice.yaml
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.lego.dns-solver
+  annotations:
+    cert-manager.io/inject-ca-from: 'cert-manager/webhook'
+spec:
+  groupPriorityMinimum: 1000
+  versionPriority: 15
+  group: lego.dns-solver
+  version: v1alpha1
+  service:
+    name: webhook
+    namespace: cert-manager
+---
+# Source: cert-manager-lego-webhook/templates/pki.yaml
+kind: Certificate
+apiVersion: cert-manager.io/v1
+metadata:
+  name: webhook-ca
+spec:
+  issuerRef:
+    name: webhook-selfsign
+  secretName: webhook-ca
+  duration: '87600h'
+  commonName: 'ca.webhook.cert-manager'
+  isCA: true
+
+
+---
+# Source: cert-manager-lego-webhook/templates/pki.yaml
+kind: Certificate
+apiVersion: cert-manager.io/v1
+metadata:
+  name: webhook
+spec:
+  issuerRef:
+    name: webhook-ca
+  secretName: webhook
+  duration: '8760h'
+  dnsNames:
+    - webhook
+    - webhook.cert-manager
+    - webhook.cert-manager.svc
+    - webhook.cert-manager.svc.cluster.local
+---
+# Source: cert-manager-lego-webhook/templates/pki.yaml
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: webhook-selfsign
+spec:
+  selfSigned: { }
+
+
+---
+# Source: cert-manager-lego-webhook/templates/pki.yaml
+kind: Issuer
+apiVersion: cert-manager.io/v1
+metadata:
+  name: webhook-ca
+spec:
+  ca:
+    secretName: webhook-ca
