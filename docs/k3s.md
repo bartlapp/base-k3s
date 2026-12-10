@@ -470,10 +470,10 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" wait "certificate/$TLS_SECRET" \
   --for=condition=Ready --timeout=10m
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get secret "$TLS_SECRET" \
   -o jsonpath='{.data.tls\.crt}' |
-  openssl base64 -d -A | openssl x509 -noout -subject -issuer -dates -ext subjectAltName
+  openssl base64 -d -A | openssl x509 -noout -subject -issuer -dates -text
 ```
 
-Require the selected hostname in the certificate. Return to the package's installation step with the ready TLS Secret. Application DNS must reach the intended ingress for useful HTTPS access, but its A/AAAA route is not required for DNS-01 validation. The Certificate has no application Helm ownership; removing or stopping the application does not remove or suspend renewal.
+Require the selected hostname in the `X509v3 Subject Alternative Name` section of the certificate text. This inspection works with OpenSSL and macOS LibreSSL. Return to the package's installation step with the ready TLS Secret. Application DNS must reach the intended ingress for useful HTTPS access, but its A/AAAA route is not required for DNS-01 validation. The Certificate has no application Helm ownership; removing or stopping the application does not remove or suspend renewal.
 
 On resumption, inspect the existing Certificate and Secret instead of recreating them. On failure, inspect `kubectl --context "$KUBE_CONTEXT" -n "$NS" get certificate,certificaterequest,order,challenge` and `kubectl --context "$KUBE_CONTEXT" -n "$NS" describe challenge`. Correct the reported provider, credential, DNS or propagation problem, then repeat the wait. Do not switch solver, copy a certificate or bypass TLS verification.
 
@@ -496,12 +496,14 @@ Stop the watch with Ctrl-c after the new issuance completes. An already-Ready co
 NEW_SERIAL=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get secret "$TLS_SECRET" \
   -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A | openssl x509 -noout -serial)
 test "$NEW_SERIAL" != "$OLD_SERIAL"
-openssl s_client -connect "$TLS_HOST:443" -servername "$TLS_HOST" \
-  -verify_hostname "$TLS_HOST" -verify_return_error -CAfile "$CLIENT_CA_BUNDLE" </dev/null |
-  openssl x509 -noout -serial -dates
+curl --cacert "$CLIENT_CA_BUNDLE" --silent --show-error --output /dev/null "https://$TLS_HOST/"
+ENDPOINT_SERIAL=$(openssl s_client -connect "$TLS_HOST:443" -servername "$TLS_HOST" \
+  -verify_return_error -CAfile "$CLIENT_CA_BUNDLE" </dev/null |
+  openssl x509 -noout -serial)
+test "$ENDPOINT_SERIAL" = "$NEW_SERIAL"
 ```
 
-Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Require successful chain/hostname verification and the endpoint serial matching `NEW_SERIAL`, then repeat useful HTTPS acceptance. Traefik adopts the ingress Secrets without application restarts, including Restic's native authenticated backend. Do not force a restart to make this check pass. A deliberately stopped application must remain stopped; check its current runtime intent and owned Pods during renewal, then test useful service after an explicit ordinary start.
+Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Curl verifies the chain and hostname; an HTTP authentication response is acceptable for this TLS check. The separate chain-verified connection must serve the renewed leaf serial. These commands also work with macOS LibreSSL, which lacks `s_client -verify_hostname`. Then repeat useful HTTPS acceptance. Traefik adopts the ingress Secrets without application restarts, including Restic's native authenticated backend. Do not force a restart to make this check pass. A deliberately stopped application must remain stopped; check its current runtime intent and owned Pods during renewal, then test useful service after an explicit ordinary start.
 
 Confirm challenge cleanup at every authoritative server:
 
