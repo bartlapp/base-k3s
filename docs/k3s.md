@@ -481,9 +481,10 @@ For an independently supplied certificate, skip issuer and Certificate creation.
 
 ## Check renewal and endpoint adoption
 
-cert-manager schedules renewal. To deliberately exercise it, use [cmctl](https://cert-manager.io/docs/reference/cmctl/) from the workstation with the same application variables and validating client trust. Record the current leaf serial in the shell, then request renewal:
+cert-manager schedules renewal. To deliberately exercise it, use [cmctl](https://cert-manager.io/docs/reference/cmctl/) from the workstation with the same application variables and validating client trust. The endpoint check requires curl 7.88 or newer with a TLS backend supporting `--write-out '%{certs}'` (OpenSSL, GnuTLS, Schannel or Rustls); inspect `curl --version` before requesting renewal. If unavailable, stop and arrange a compatible workstation curl explicitly; do not install tools automatically or fall back to an unsupported backend. Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Record the current leaf serial in the shell, then request renewal:
 
 ```bash
+set -euo pipefail
 OLD_SERIAL=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get secret "$TLS_SECRET" \
   -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A | openssl x509 -noout -serial)
 cmctl renew "$TLS_SECRET" --context "$KUBE_CONTEXT" --namespace "$NS"
@@ -493,17 +494,16 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get certificate "$TLS_SECRET" -w
 Stop the watch with Ctrl-c after the new issuance completes. An already-Ready condition alone can still describe the old certificate. Compare the new Secret and the leaf actually served on a fresh HTTPS connection:
 
 ```bash
+set -euo pipefail
 NEW_SERIAL=$(kubectl --context "$KUBE_CONTEXT" -n "$NS" get secret "$TLS_SECRET" \
   -o jsonpath='{.data.tls\.crt}' | openssl base64 -d -A | openssl x509 -noout -serial)
 test "$NEW_SERIAL" != "$OLD_SERIAL"
-curl --cacert "$CLIENT_CA_BUNDLE" --silent --show-error --output /dev/null "https://$TLS_HOST/"
-ENDPOINT_SERIAL=$(openssl s_client -connect "$TLS_HOST:443" -servername "$TLS_HOST" \
-  -verify_return_error -CAfile "$CLIENT_CA_BUNDLE" </dev/null |
-  openssl x509 -noout -serial)
+ENDPOINT_SERIAL=$(curl --cacert "$CLIENT_CA_BUNDLE" --silent --show-error --output /dev/null \
+  --write-out '%{certs}' "https://$TLS_HOST/" | openssl x509 -noout -serial)
 test "$ENDPOINT_SERIAL" = "$NEW_SERIAL"
 ```
 
-Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Curl verifies the chain and hostname; an HTTP authentication response is acceptable for this TLS check. The separate chain-verified connection must serve the renewed leaf serial. These commands also work with macOS LibreSSL, which lacks `s_client -verify_hostname`. Then repeat useful HTTPS acceptance. Traefik adopts the ingress Secrets without application restarts, including Restic's native authenticated backend. Do not force a restart to make this check pass. A deliberately stopped application must remain stopped; check its current runtime intent and owned Pods during renewal, then test useful service after an explicit ordinary start.
+Curl verifies the chain and hostname and supplies the certificate from that same HTTPS connection to `openssl x509`, which also works with macOS LibreSSL. Its leaf serial must match the renewed Secret and differ from the old serial. An HTTP authentication response such as 401 is acceptable for this TLS check, so do not add `--fail`. Missing, unsupported or malformed certificate output must stop the check, not bypass it. Then repeat useful HTTPS acceptance. Traefik adopts the ingress Secrets without application restarts, including Restic's native authenticated backend. Do not force a restart to make this check pass. A deliberately stopped application must remain stopped; check its current runtime intent and owned Pods during renewal, then test useful service after an explicit ordinary start.
 
 Confirm challenge cleanup at every authoritative server:
 

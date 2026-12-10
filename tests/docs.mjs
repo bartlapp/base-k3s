@@ -78,9 +78,15 @@ assert.match(common, /test "\$WEBHOOK_VERSION" = 1\.6\.2/);
 assert.match(common, /--from-file=HOSTINGDE_API_KEY=<\(printf %s "\$HOSTINGDE_API_KEY"\)/);
 assert.doesNotMatch(common, /DESEC_TOKEN|UNITED_DOMAINS_DNS|ionos-secret|apiKeySecretRef/);
 assert.match(common, /cmctl renew "\$TLS_SECRET"/);
-assert.match(common, /curl --cacert "\$CLIENT_CA_BUNDLE" --silent --show-error --output \/dev\/null "https:\/\/\$TLS_HOST\/"/);
-assert.match(common, /-verify_return_error -CAfile "\$CLIENT_CA_BUNDLE"/);
+assert.match(common, /curl --cacert "\$CLIENT_CA_BUNDLE" --silent --show-error --output \/dev\/null \\\n\s+--write-out '%\{certs\}' "https:\/\/\$TLS_HOST\/" \| openssl x509 -noout -serial/);
+assert.match(common, /curl 7\.88 or newer with a TLS backend supporting/);
+assert.match(common, /test "\$NEW_SERIAL" != "\$OLD_SERIAL"/);
 assert.match(common, /test "\$ENDPOINT_SERIAL" = "\$NEW_SERIAL"/);
+const renewal = common.split('## Check renewal and endpoint adoption\n')[1];
+assert.doesNotMatch(renewal, /openssl s_client|curl[^\n]*--fail/);
+assert.ok([...renewal.matchAll(/```bash\n([\s\S]*?)```/g)].slice(0, 2)
+  .every(match => match[1].startsWith('set -euo pipefail\n')),
+  'Both renewal blocks explicitly stop on pipeline errors');
 assert.doesNotMatch(common, /tlsManaged|tls\.managed|tls\.acmeServer/);
 const proxmox = read('docs/proxmox.md');
 assert.match(proxmox, /imageSHA512/);
