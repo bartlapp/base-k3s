@@ -89,8 +89,8 @@ try {
   record.providers.proxmox.credentials.file = 'proxmox-admin.config';
   record.sshAccess = { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'proxmox.pub' } },
     endpoints: { provider: { owner: { kind: 'provider', id: 'proxmox' }, aliases: ['pve-lab'],
-      host: '192.0.2.1', user: 'root', identity: 'admin', hostKeys: ['ssh-ed25519 AAAA fixture'],
-      configFile: 'proxmox-admin.config', knownHostsFile: 'proxmox-known_hosts' } } };
+      host: '192.0.2.1', user: 'root', identity: 'admin',
+      configFile: 'proxmox-admin.config' } } };
   await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
   assert.equal(command('direnv', ['exec', proxmoxBase, 'bash', '-c', 'printf %s "$PVE_SSH_CONFIG"'], proxmoxBase),
     path.join(installation, 'proxmox-admin.config'), 'relative provider config relocates with the installation');

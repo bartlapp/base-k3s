@@ -6,7 +6,7 @@ This path creates one Debian 13 amd64 VM on an existing Proxmox VE 9 node, then 
 
 Start with [Get the Base recipe](../README.md#get-the-base-recipe) and select the installation through the README. Use workstation Bash with direnv hooked into the shell, jq, Mike Farah yq, Node.js and OpenSSH. All blocks below run on the workstation; remote work is an explicit SSH command or heredoc. Keep `BASE_REPO`, `WORK_DIR` and `VALUES` from that preparation. After changing context directories, continue at the next prompt so direnv loads the selected context.
 
-Use an existing Proxmox VE 9 host with working package repositories, VM/Cloud-Init storage, a bridge and sufficient capacity. Retain its root SSH configuration with the authorized identity, known host key and `StrictHostKeyChecking yes`. The connection check below disables sharing so it tests independent access.
+Use an existing Proxmox VE 9 host with working package repositories, VM/Cloud-Init storage, a bridge and sufficient capacity. Use its root SSH configuration with the authorized identity, normal OpenSSH known-hosts defaults and `StrictHostKeyChecking ask`, without host-key algorithm pinning. Before the first connection, obtain its SSH fingerprint through the existing trusted provider channel or host console; compare it with the interactive SSH prompt before accepting it into `~/.ssh/known_hosts`. Do not export host keys or retain extra trust files. The connection checks below disable sharing so they test independent access.
 
 For routed LAN access, establish the workstation and guest routes, IPv4 forwarding and permitted administration/client networks. Guest networking must not overlap K3s's Pod or Service ranges. If upstream rules do not enforce the chosen access policy, use the [guest-local policy](#enforce-the-selected-lan-only-guest-policy) below; this recipe does not reconfigure the host or router.
 
@@ -23,6 +23,7 @@ export PVE_SSH_HOST=root@pve.example.net
 export PVE_SSH_CONFIG="$HOME/.ssh/proxmox-admin.config"
 
 test -r "$PVE_SSH_CONFIG"
+ssh -F "$PVE_SSH_CONFIG" -S none "$PVE_SSH_HOST" true
 ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" 'id -u; hostname -s; pveversion'
 yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
   "type": "proxmox", "scope": {"node": strenv(PVE_NODE), "sshHost": strenv(PVE_SSH_HOST)},
@@ -30,16 +31,15 @@ yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
 }' "$VALUES"
 ```
 
-Require UID 0, the selected node name and the supported Proxmox version. A successful shared-socket login is not independent key access. No private key is copied to Proxmox. Preserve the SSH configuration, its authorized identity and trust independently of the VM and its future applications.
+Require UID 0, the selected node name and the supported Proxmox version. A successful shared-socket login is not independent key access. No private key is copied to Proxmox. Preserve the SSH authentication identity independently of the VM and its future applications; host trust remains in the operator's normal known_hosts.
 
 ### Retain provider SSH inputs
 
-For the inventory-backed path, record the already verified administrative endpoint so a fresh checkout can reconstruct its native config. Select the approved public-key file and the exact known_hosts file used by the independently tested native config above; neither is a private key. Use a distinct identity/endpoint name if another administrator identity is already retained. The standalone supplied-config path remains supported without these bindings.
+For the inventory-backed path, record the already verified administrative endpoint so a fresh checkout can reconstruct its native config. Select the approved public authentication key file. Use a distinct identity/endpoint name if another administrator identity is already retained. The standalone supplied-config path remains supported without these bindings.
 
 ```bash
 set -euo pipefail
 export PVE_PUBLIC_KEY_FILE="$HOME/.ssh/proxmox-admin.pub"
-export PVE_KNOWN_HOSTS_FILE="$HOME/.ssh/known_hosts"
 export PVE_IDENTITY=proxmox-administrator
 export PVE_ENDPOINT=proxmox-administration
 export PVE_PRIVATE_KEY_FILE=  # Agent-only; otherwise the approved existing absolute private-key path.
@@ -47,16 +47,11 @@ PVE_SSH_HOST=$(yq -er '.providers[strenv(PROVIDER_ENTRY)].scope.sshHost' "$VALUE
 PVE_SSH_CONFIG=$(yq -er '.providers[strenv(PROVIDER_ENTRY)].credentials.file' "$VALUES")
 if [[ "$PVE_SSH_CONFIG" != /* ]]; then PVE_SSH_CONFIG="$WORK_DIR/$PVE_SSH_CONFIG"; fi
 PVE_EFFECTIVE=$(ssh -G -F "$PVE_SSH_CONFIG" "$PVE_SSH_HOST")
-export PVE_HOST PVE_USER PVE_PORT PVE_PUBLIC_KEY PVE_HOST_KEYS
+export PVE_HOST PVE_USER PVE_PORT PVE_PUBLIC_KEY
 PVE_HOST=$(printf '%s\n' "$PVE_EFFECTIVE" | awk '$1 == "hostname" {print $2}')
 PVE_USER=$(printf '%s\n' "$PVE_EFFECTIVE" | awk '$1 == "user" {print $2}')
 PVE_PORT=$(printf '%s\n' "$PVE_EFFECTIVE" | awk '$1 == "port" {print $2}')
 PVE_PUBLIC_KEY=$(cat "$PVE_PUBLIC_KEY_FILE")
-PVE_TRUST_HOST="$PVE_HOST"
-if [ "$PVE_PORT" != 22 ]; then PVE_TRUST_HOST="[$PVE_HOST]:$PVE_PORT"; fi
-PVE_HOST_KEYS=$(ssh-keygen -F "$PVE_TRUST_HOST" -f "$PVE_KNOWN_HOSTS_FILE" |
-  awk '!/^#/ && NF >= 3 {print $2 " " $3}' | jq -Rsc 'split("\n") | map(select(length > 0))')
-test "$(printf '%s' "$PVE_HOST_KEYS" | jq 'length')" -gt 0
 yq -e '.sshAccess.identities[strenv(PVE_IDENTITY)] == null' "$VALUES" >/dev/null
 yq -e '.sshAccess.endpoints[strenv(PVE_ENDPOINT)] == null' "$VALUES" >/dev/null
 yq -i '
@@ -66,8 +61,7 @@ yq -i '
     "owner":{"kind":"provider","id":strenv(PROVIDER_ENTRY)},
     "aliases":[strenv(PVE_ENDPOINT)],"host":strenv(PVE_HOST),"user":strenv(PVE_USER),
     "port":env(PVE_PORT),"identity":strenv(PVE_IDENTITY),
-    "hostKeys":(strenv(PVE_HOST_KEYS) | from_json),
-    "configFile":"proxmox-admin.config","knownHostsFile":"proxmox-known_hosts"} |
+    "configFile":"proxmox-admin.config"} |
   .providers[strenv(PROVIDER_ENTRY)].scope.sshHost = strenv(PVE_ENDPOINT) |
   .providers[strenv(PROVIDER_ENTRY)].credentials.file = "proxmox-admin.config"
 ' "$VALUES"
@@ -75,7 +69,7 @@ if [ -n "$PVE_PRIVATE_KEY_FILE" ]; then
   [[ "$PVE_PRIVATE_KEY_FILE" == /* ]] && test -f "$PVE_PRIVATE_KEY_FILE"
   yq -i '.sshAccess.identities[strenv(PVE_IDENTITY)].privateKeyFile = strenv(PVE_PRIVATE_KEY_FILE)' "$VALUES"
 fi
-unset PVE_PUBLIC_KEY PVE_HOST_KEYS
+unset PVE_PUBLIC_KEY
 direnv reload
 ```
 
@@ -329,13 +323,11 @@ Host $CLUSTER_ID-node1
     User debian
     IdentityFile "$SSH_IDENTITY_FILE"
     IdentitiesOnly yes
-    UserKnownHostsFile "$CLUSTER_WORK_DIR/known_hosts-$UUID"
-    HostKeyAlgorithms ssh-ed25519
-    StrictHostKeyChecking yes
+    StrictHostKeyChecking ask
 EOF
 ```
 
-Confirm VMID, UUID, configured address and MAC through native Proxmox state before first trust. The console may additionally show the guest's SSH fingerprint. `accept-new` is explicit first-use trust after that review, not cryptographic console verification; a route/ping alone is not identity. Retain the identity-bound trust file; later changed keys must fail:
+Confirm VMID, UUID, configured address and MAC through native Proxmox state before first trust. Obtain the guest SSH fingerprint through the existing trusted Proxmox console (for example, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the guest console). A route/ping or matching network metadata alone is not fingerprint verification:
 
 ```bash
 ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" \
@@ -343,11 +335,10 @@ ssh -F "$PVE_SSH_CONFIG" -S none -o BatchMode=yes "$PVE_SSH_HOST" \
 printf 'Retained UUID: %s; address: %s\n' "$UUID" "$HOST"
 ```
 
-Compare UUID, address and MAC with the retained record. Stop on any mismatch. After that review, establish first-use trust:
+Compare UUID, address and MAC with the retained record. Stop on any mismatch. Connect interactively and compare the displayed fingerprint with the console observation before answering the SSH prompt. Acceptance writes only to the operator's normal `~/.ssh/known_hosts`; unexplained changed keys must fail:
 
 ```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes \
-  -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o ConnectTimeout=10 \
   "$CLUSTER_ID-node1" 'cloud-init status --wait'
 ```
 
@@ -370,7 +361,7 @@ test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s)" 
 
 Require Debian 13, `x86_64`, UID `0` from sudo and the recorded VM name as the guest hostname. A failed check blocks K3s installation.
 
-Retain the verified public identity and trust through [Retain verified guest SSH inputs](../README.md#retain-verified-guest-ssh-inputs), using `export SSH_USER=debian SSH_KNOWN_HOSTS_FILE="$CLUSTER_WORK_DIR/known_hosts-$UUID"`. Complete its reload and hostname check before K3s. The generated cluster-local SSH config preserves the normal package interface; the root Include additionally supplies the short alias.
+Retain the public authentication identity and connection metadata through [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), using `export SSH_USER=debian`. Complete its reload and batch hostname check before K3s. The generated cluster-local SSH config preserves the normal package interface; the root Include additionally supplies the short alias.
 
 ### Guest network and egress
 

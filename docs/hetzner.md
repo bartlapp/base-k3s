@@ -160,7 +160,7 @@ Continue at the next prompt to load the observed IDs. If creation succeeded but 
 
 ## Prepare SSH access
 
-On the workstation, configure SSH with your administrator identity and a host-key file bound to this observed Hetzner server ID. An authorized replacement can reuse an address without inheriting the deleted VM's trust:
+On the workstation, configure SSH with your administrator identity and normal OpenSSH known-hosts defaults:
 
 ```bash
 HOST=$(yq -er '.vms[strenv(VM_ID)].observed.primaryIPv4.address' "$VALUES")
@@ -171,16 +171,14 @@ Host $CLUSTER_ID-node1
     User root
     IdentityFile "$SSH_IDENTITY_FILE"
     IdentitiesOnly yes
-    UserKnownHostsFile "$CLUSTER_WORK_DIR/known_hosts-$ID"
-    HostKeyAlgorithms ssh-ed25519
-    StrictHostKeyChecking yes
+    StrictHostKeyChecking ask
 EOF
 ```
 
-Compare the displayed ID, name and address with the record. The next command trusts the first host key; later connections reject changed keys.
+Compare the displayed ID, name and address with the record. Obtain the guest SSH fingerprint through the existing trusted Hetzner console (for example, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there). Connect interactively and compare the displayed fingerprint with that console observation before accepting it. Acceptance writes only to the operator's normal `~/.ssh/known_hosts`; do not export keys or retain extra trust files. Later connections reject unexplained changed keys, including after an address is reused:
 
 ```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o StrictHostKeyChecking=accept-new "$CLUSTER_ID-node1" 'cloud-init status --wait'
+ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none "$CLUSTER_ID-node1" 'cloud-init status --wait'
 ```
 
 SSH may not be ready immediately after creation. If the connection is refused or times out, inspect `hcloud server describe "$ID"` and `hcloud firewall describe "$FIREWALL_ID"`, allow the guest to finish booting and reconnect. Investigate authentication or host-key errors rather than resetting trust.
@@ -210,11 +208,11 @@ test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s)" 
 
 Require the recorded Debian 13 amd64 server, its expected address and selected compute/disk capacity. The dedicated firewall must be attached to this VM, with TCP 22/6443 restricted to the authorized administrator IPv4/32 and TCP 80/443 public in this profile. No other attached rule may expose the API. Confirm outbound DNS and HTTPS access for Debian packages, the pinned K3s installer, image registries and charts. Application-specific dependencies may need additional egress. Node-local disk capacity must cover the selected applications, image downloads and reconstruction staging; this VM provides no replicated storage or host-loss persistence.
 
-Retain the verified public identity and trust through [Retain verified guest SSH inputs](../README.md#retain-verified-guest-ssh-inputs), using `export SSH_USER=root SSH_KNOWN_HOSTS_FILE="$CLUSTER_WORK_DIR/known_hosts-$ID"`. Complete its reload and hostname check before K3s. Supply the approved public key at `SSH_PUBLIC_KEY_FILE`; do not create a replacement identity.
+Retain the public authentication identity and connection metadata through [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), using `export SSH_USER=root`. Complete its reload and batch hostname check before K3s. Supply the approved public key at `SSH_PUBLIC_KEY_FILE`; do not create a replacement identity.
 
 ## Continue with K3s
 
-The provider handoff is one recorded self-managed single-node cluster, its observed `https://IPv4:6443` API endpoint, and retained SSH access in `$WORK_DIR/clusters/$CLUSTER_ID/base`. The SSH alias `$CLUSTER_ID-node1` uses root and a host-key file bound to the observed native server identity. Retain the accepted host key and verify the identity/address before proceeding; do not reset trust on an unexplained key change.
+The provider handoff is one recorded self-managed single-node cluster, its observed `https://IPv4:6443` API endpoint, and retained SSH connection metadata in `$WORK_DIR/clusters/$CLUSTER_ID/base`. The SSH alias `$CLUSTER_ID-node1` uses root and the operator's normal known_hosts. Verify the fingerprint and identity/address before proceeding; do not reset trust on an unexplained key change.
 
 Enter cluster scope, not provider `base/` scope:
 

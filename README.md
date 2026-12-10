@@ -290,27 +290,24 @@ On activation the loader validates every public profile and decrypts every refer
 
 ### Native SSH and public trust
 
-Retain public identities and verified host keys in `installation.yaml`, not only native files. `sshAccess.identities.<name>` contains `publicKey` and installation-relative `publicKeyFile`; optional `privateKeyFile` selects an independently retained local key. Omit it for an existing authorized SSH agent: native `IdentityFile` points to the generated public key with `IdentitiesOnly yes`. No key is created or copied.
+Retain public authentication identities and endpoint connection metadata in `installation.yaml`. `sshAccess.identities.<name>` contains `publicKey` and installation-relative `publicKeyFile`; optional `privateKeyFile` selects an independently retained local key. Omit it for an existing authorized SSH agent: native `IdentityFile` points to the generated public key with `IdentitiesOnly yes`. No key is created or copied.
 
-Each `sshAccess.endpoints.<name>` explicitly selects `owner: {kind: provider|vm, id: ...}`, `aliases`, `host`, `user`, optional `port`, `identity`, pinned `hostKeys`, installation-relative `configFile` and `knownHostsFile`. Keep guest aliases such as `c1n1` and `cluster-1-node1` on the same endpoint. Use `clusters/<cluster>/base/ssh.config` for guest configs so package procedures keep their normal `-F "$CLUSTER_WORK_DIR/ssh.config"` interface. Provider administration uses its explicitly selected endpoint/config, never guessed DNS.
+Each `sshAccess.endpoints.<name>` explicitly selects `owner: {kind: provider|vm, id: ...}`, `aliases`, `host`, `user`, optional `port`, `identity` and installation-relative `configFile`. Keep guest aliases such as `c1n1` and `cluster-1-node1` on the same endpoint. Use `clusters/<cluster>/base/ssh.config` for guest configs so package procedures keep their normal `-F "$CLUSTER_WORK_DIR/ssh.config"` interface. Provider administration uses its explicitly selected endpoint/config, never guessed DNS.
 
-Activation derives public key files, pinned known_hosts, endpoint configs and installation-scoped VM bindings in root `ssh.config`, independently of pass decryption. Keep the workstation's explicitly reviewed Include and final alias fallback from the [native SSH setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh); `BARTL_SSH_CONFIG` selects this installation's root file. Provider endpoints are available only through their explicit native `-F` config, not global aliases. SSH therefore remains available when Kubernetes authentication is refused. Host trust is always `StrictHostKeyChecking yes`; use the provider procedure's verified observation before recording keys, never an unverified scan as approval.
+Activation derives public authentication key files, endpoint configs and installation-scoped VM bindings in root `ssh.config`, independently of pass decryption. Keep the workstation's explicitly reviewed Include and final alias fallback from the [native SSH setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh); `BARTL_SSH_CONFIG` selects this installation's root file. Provider endpoints are available only through their explicit native `-F` config, not global aliases. SSH therefore remains available when Kubernetes authentication is refused. Generated configs use `StrictHostKeyChecking ask` and normal OpenSSH known-hosts defaults, including the operator's `~/.ssh/known_hosts`. On the first interactive connection, compare the displayed fingerprint with the fingerprint obtained through the provider's existing trusted channel or console before accepting it. Subsequent changed-key protection remains in force. Do not retain host keys in inventory, export extra copies, override known-hosts files or pin host-key algorithms. Batch checks follow this interactive bootstrap.
 
-`certificateAuthorities.<name>` retains certificate-only PEM bundles and relative `files` destinations. `serviceAccess.<service>.ssh` retains `host`, `port`, `hostKeys`, `knownHostsFile` and optional single-key `publicKeyFile` for application SSH trust. Activation derives these public files without secret retrieval. Ignore generated paths in installation Git; deleting them and reloading must reconstruct the same native inputs. Retain the reviewed root `.envrc` as executable code; configuration and observed results belong in the record. Native files and derived selectors are rebuildable working copies, not another authority.
+`certificateAuthorities.<name>` retains certificate-only PEM bundles and relative `files` destinations. Activation derives these public files without secret retrieval; it does not generate application SSH trust files. Application SSH uses the same normal OpenSSH first-connection procedure. Ignore generated paths in installation Git; deleting them and reloading must reconstruct the same native inputs. Retain the reviewed root `.envrc` as executable code; configuration and observed results belong in the record. Native files and derived selectors are rebuildable working copies, not another authority.
 
-### Retain verified guest SSH inputs
+### Retain guest SSH connection inputs
 
-After the provider's first-use identity review and successful SSH connection, retain its accepted key before continuing to K3s. From that cluster's `base/` directory, set `SSH_KNOWN_HOSTS_FILE` to the exact trust file just used and `SSH_USER` to the provider's root/debian account. `HOST`, `CLUSTER_ID` and `VM_ID` are the selected provider inputs; `SSH_PUBLIC_KEY_FILE` must contain the one approved administrator public key. For agent-only operation, supply only that key from the existing authorized agent, never every `ssh-add -L` entry. Choose an unused identity name, or verify its existing public key is identical:
+After the provider's fingerprint verification and successful interactive SSH connection, retain the authentication identity and endpoint metadata before continuing to K3s. From that cluster's `base/` directory, set `SSH_USER` to the provider's root/debian account. `HOST`, `CLUSTER_ID` and `VM_ID` are the selected provider inputs; `SSH_PUBLIC_KEY_FILE` must contain the one approved administrator public key. For agent-only operation, supply only that key from the existing authorized agent, never every `ssh-add -L` entry. Choose an unused identity name, or verify its existing public key is identical:
 
 ```bash
 set -euo pipefail
 export SSH_IDENTITY=administrator
-export HOST SSH_USER SSH_KNOWN_HOSTS_FILE
-export SSH_PUBLIC_KEY SSH_HOST_KEYS
+export HOST SSH_USER
+export SSH_PUBLIC_KEY
 SSH_PUBLIC_KEY=$(cat "$SSH_PUBLIC_KEY_FILE")
-SSH_HOST_KEYS=$(ssh-keygen -F "$HOST" -f "$SSH_KNOWN_HOSTS_FILE" |
-  awk '!/^#/ && NF >= 3 {print $2 " " $3}' | jq -Rsc 'split("\n") | map(select(length > 0))')
-test "$(printf '%s' "$SSH_HOST_KEYS" | jq 'length')" -gt 0
 EXISTING_KEY=$(yq -r '.sshAccess.identities[strenv(SSH_IDENTITY)].publicKey // ""' "$VALUES")
 test -z "$EXISTING_KEY" || test "$EXISTING_KEY" = "$SSH_PUBLIC_KEY"
 export SSH_PRIVATE_KEY_FILE=
@@ -326,18 +323,16 @@ yq -i '
     "owner":{"kind":"vm","id":strenv(VM_ID)},
     "aliases":[(strenv(CLUSTER_ID) + "-node1"), ("c" + (strenv(CLUSTER_ID) | sub("^cluster-"; "")) + "n1")],
     "host":strenv(HOST), "user":strenv(SSH_USER), "identity":strenv(SSH_IDENTITY),
-    "hostKeys":(strenv(SSH_HOST_KEYS) | from_json),
-    "configFile":("clusters/" + strenv(CLUSTER_ID) + "/base/ssh.config"),
-    "knownHostsFile":("clusters/" + strenv(CLUSTER_ID) + "/base/known_hosts")
+    "configFile":("clusters/" + strenv(CLUSTER_ID) + "/base/ssh.config")
   }' "$VALUES"
 if [ -n "$SSH_PRIVATE_KEY_FILE" ]; then
   yq -i '.sshAccess.identities[strenv(SSH_IDENTITY)].privateKeyFile = strenv(SSH_PRIVATE_KEY_FILE)' "$VALUES"
 fi
-unset SSH_PUBLIC_KEY SSH_HOST_KEYS SSH_PRIVATE_KEY_FILE
+unset SSH_PUBLIC_KEY SSH_PRIVATE_KEY_FILE
 direnv reload
 ```
 
-At the next prompt, verify the generated `ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" hostname -s` equals the retained VM name. The procedure retains only an existing absolute private-key reference when the initial native config used it; agent-only operation keeps its public-key selector. Never copy a private key into the installation. Ignore `administrator.pub`, root `ssh.config`, the recorded endpoint configs and known_hosts files in installation Git. Provider administration can use the same typed identity and a separate `owner: {kind: provider, id: ...}` endpoint: record its independently verified keys and exact host/user/aliases, then point the existing provider `credentials.file` at that generated native config.
+At the next prompt, verify the generated `ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" hostname -s` equals the retained VM name. The procedure retains only an existing absolute private-key reference when the initial native config used it; agent-only operation keeps its public-key selector. Never copy a private key into the installation. Ignore `administrator.pub`, root `ssh.config` and the recorded endpoint configs in installation Git. Provider administration can use the same typed identity and a separate `owner: {kind: provider, id: ...}` endpoint: record its exact host/user/aliases, then point the existing provider `credentials.file` at that generated native config. Host trust stays in the operator's normal `~/.ssh/known_hosts`, not the installation.
 
 ## Follow Kubernetes events
 

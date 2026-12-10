@@ -329,13 +329,10 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   }
   record.sshAccess = { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'administrator.pub' } },
     endpoints: { guest: { owner: { kind: 'vm', id: 'guest' }, aliases: ['c1n1', 'a-node1'],
-      host: '192.0.2.10', user: 'debian', identity: 'admin', hostKeys: ['ssh-ed25519 AAAA fixture'],
-      configFile: 'clusters/a/base/ssh.config', knownHostsFile: 'clusters/a/base/known_hosts' } } };
+      host: '192.0.2.10', user: 'debian', identity: 'admin',
+      configFile: 'clusters/a/base/ssh.config' } } };
   record.certificateAuthorities = { repository: { certificates: Buffer.from(publicCA, 'base64').toString().repeat(400),
     files: ['applications/app/repository/ca.crt', 'applications/other/repository/ca.crt'] } };
-  record.serviceAccess = { app: { ssh: { host: 'git.example.invalid', port: 2222,
-    hostKeys: ['ssh-ed25519 AAAA fixture'], knownHostsFile: 'applications/app/protected/ssh_known_hosts',
-    publicKeyFile: 'applications/app/protected/ssh_host.pub' } } };
   assert.ok(Buffer.byteLength(JSON.stringify(record)) > 200000, 'realistic CA bundle exceeds a single native argument limit');
   await writeRecord();
   await first.enter(installation);
@@ -348,13 +345,14 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal((await config(one.KUBECONFIG)).contexts.find(c => c.name.endsWith('-a')).context.namespace, 'first-inline');
   const nativeSSH = command('env', [`BARTL_SSH_CONFIG=${path.join(installation, 'ssh.config')}`, 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']);
   assert.match(nativeSSH, /hostname 192.0.2.10/);
-  assert.match(nativeSSH, /stricthostkeychecking true/);
-  assert.match(nativeSSH, /hostkeyalgorithms ssh-ed25519/);
+  assert.match(nativeSSH, /stricthostkeychecking ask/);
+  assert.match(nativeSSH, /userknownhostsfile .*\.ssh\/known_hosts/);
   assert.match(nativeSSH, /identityfile .*administrator.pub/);
   assert.doesNotMatch(command('env', ['-u', 'BARTL_SSH_CONFIG', 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']), /hostname 192.0.2.10/);
   assert.equal(await fs.readFile(path.join(installation, 'applications/app/repository/ca.crt'), 'utf8'),
     await fs.readFile(path.join(installation, 'applications/other/repository/ca.crt'), 'utf8'));
-  assert.match(await fs.readFile(path.join(installation, 'applications/app/protected/ssh_known_hosts'), 'utf8'), /^\[git.example.invalid\]:2222 ssh-ed25519 /);
+  await assert.rejects(fs.access(path.join(installation, 'applications/app/protected/ssh_known_hosts')));
+  await assert.rejects(fs.access(path.join(installation, 'clusters/a/base/known_hosts')));
   await fs.writeFile(path.join(temporary, 'deny'), '');
   const deniedInline = await first.run('direnv reload; eval "$(direnv export bash)"');
   assert.deepEqual((await config(deniedInline.KUBECONFIG)).contexts, []);
@@ -363,7 +361,6 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   await fs.rm(path.join(temporary, 'deny'));
   await fs.rm(path.join(installation, 'administrator.pub'));
   await fs.rm(path.join(installation, 'clusters/a/base/ssh.config'));
-  await fs.rm(path.join(installation, 'clusters/a/base/known_hosts'));
   await first.run('direnv reload; eval "$(direnv export bash)"');
   assert.match(command('ssh', ['-G', '-F', path.join(installation, 'clusters/a/base/ssh.config'), 'a-node1']), /hostname 192.0.2.10/);
   for (const invalidAccess of [
