@@ -515,7 +515,7 @@ Reload replaces only this table and resets its counter. Stopping the oneshot ser
 
 ## Resume and inspect the machine
 
-Ordinary Kubernetes/application work uses the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) or [package operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#package-operation), without Proxmox credentials. To inspect the provider-owned machine, enter its `base/` directory and continue at the next prompt so `load_proxmox` selects the retained provider and observed VMID. Do not resolve a new image or replay creation.
+Ordinary Kubernetes/application work uses the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) or [package procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#find-a-package-procedure), without Proxmox credentials. To inspect the provider-owned machine, enter its `base/` directory and continue at the next prompt so `load_proxmox` selects the retained provider and observed VMID. Do not resolve a new image or replay creation.
 
 ```bash
 cd "$CLUSTER_WORK_DIR"
