@@ -141,10 +141,6 @@ kubectl --context "$KUBE_CONTEXT" get nodes -o wide
 kubectl --context "$KUBE_CONTEXT" version
 helm version --short
 helm --kube-context "$KUBE_CONTEXT" list --all-namespaces
-export KUBE_SYSTEM_UID
-KUBE_SYSTEM_UID=$(kubectl --context "$KUBE_CONTEXT" get namespace kube-system -o jsonpath='{.metadata.uid}')
-test -n "$KUBE_SYSTEM_UID"
-yq -i '.clusters[strenv(CLUSTER_ID)].observed.kubeSystemUid = strenv(KUBE_SYSTEM_UID)' "$VALUES"
 ```
 
 Require a Ready node, six available deployments, default `local-path` storage and Traefik ingress with `externalTrafficPolicy: Local`. Application allowlists still own admission; their acceptance checks verify allowed and denied requests through the actual route. Check that the reported internal node IPv4 belongs to the intended node network and that the workstation reaches the recorded API endpoint. Provider firewall/routing verification remains in the selected provider procedure. The policy-rule check establishes controller setup, not application traffic isolation. Storage is node-local, not replicated.
@@ -440,7 +436,7 @@ yq -o=json '.storage[strenv(STORAGE_SELECTION)]' "$VALUES" |
   yq -P > "$CLUSTER_WORK_DIR/$STORAGE_SELECTION.pvc.yaml"
 ```
 
-The owning package's procedure applies the selected claim after namespace creation and verifies binding/capacity. Keep generated PVC YAML ignored/rebuildable. Host-specific Proxmox facts belong in `hostFacts.<provider>` (hardware/OS, pool redundancy, uplink/management/routing, bridge and power policy); they are not VM network choices.
+The owning package's procedure applies the selected claim after namespace creation and verifies binding/capacity. Keep generated PVC YAML ignored/rebuildable.
 
 ## Prepare an application certificate
 

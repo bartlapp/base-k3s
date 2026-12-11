@@ -553,7 +553,6 @@ Exclude concurrent inventory/provider changes until cleanup is complete. Before 
 set -euo pipefail
 # Guard the selected removal scope before provider deletion.
 yq -o=json '.' "$VALUES" | jq -e --arg cluster "$CLUSTER_ID" --arg vm "$VM_ID" '
-  . as $record |
   [(.deployments // {} | to_entries[] | select(.value.cluster == $cluster) | .key)] as $retired |
   ([{kind: "cluster", id: $cluster}, {kind: "vm", id: $vm}] +
     ($retired | map({kind: "deployment", id: .}))) as $scope |
@@ -568,14 +567,6 @@ yq -o=json '.' "$VALUES" | jq -e --arg cluster "$CLUSTER_ID" --arg vm "$VM_ID" '
     if ($scope | map(select(.kind == $input.owner.kind and .id == $input.owner.id)) | length) > 0
     then all(($input.consumers // [])[]; . as $consumer |
       ($scope | map(select(.kind == $consumer.kind and .id == $consumer.id)) | length) > 0)
-    else true end) and
-  all((.operations.recovery.handoffs // {} | .[] | select(.retirementMethod == "ordinary-stop"));
-    .source as $source |
-    if ($retired | map(select(. == $source)) | length) > 0 then
-      $record.deployments[$source] as $deployment |
-      $record.clusters[$deployment.cluster] as $sourceCluster |
-      $deployment.observed != null and $sourceCluster.kubeconfig.context != null and
-      $sourceCluster.observed.api.endpoint != null
     else true end)
 ' >/dev/null
 ```
@@ -600,7 +591,6 @@ Only after confirmed disposal:
 
 ```bash
 yq -i '
-  . as $record |
   [(.deployments // {} | to_entries | .[] | select(.value.cluster == strenv(CLUSTER_ID)) | .key)] as $retired |
   ([{"kind": "cluster", "id": strenv(CLUSTER_ID)}, {"kind": "vm", "id": strenv(VM_ID)}] +
     ($retired | map({"kind": "deployment", "id": .}))) as $scope |
@@ -613,33 +603,19 @@ yq -i '
   del(.storage[] | select(.deployment as $id | $retired | map(select(. == $id)) | length > 0)) |
   del(.tls[] | select(.cluster == strenv(CLUSTER_ID))) |
   del(.operations.deployments[] | select(key as $id | $retired | map(select(. == $id)) | length > 0)) |
-  (.operations.recovery.handoffs[] | select(.source as $id | $retired | map(select(. == $id)) | length > 0)) |=
-    (.source as $source | $record.deployments[$source] as $deployment |
-      $record.clusters[$deployment.cluster] as $cluster |
-      .disposedSource = ({
-        "disposedAt": (now | tz("UTC") | format_datetime("2006-01-02T15:04:05Z")),
-        "cluster": $deployment.cluster, "namespace": $deployment.namespace,
-        "package": $deployment.package, "context": ($cluster.kubeconfig.context // null),
-        "api": ($cluster.observed.api.endpoint // null), "observed": ($deployment.observed // null)
-      } | with_entries(select(.value != null)))) |
-  del(.operations.recovery.handoffs[].target | select(.deployment as $id | $retired | map(select(. == $id)) | length > 0)) |
-  [(.operations.recovery.handoffs // {} | to_entries | .[] |
-    select(.value.disposedSource != null) |
-    {"instance": .key, "point": .value.point, "source": .value.source})] as $preserved |
   (.operations.recovery.points | select(. != null)) |= with_entries(
-    .key as $instance | .value |= with_entries(select(
-      .key as $point | .value.deployment as $source |
-      (($retired | map(select(. == $source)) | length == 0) or
-        ($preserved | map(select(.instance == $instance and .point == $point and .source == $source)) | length > 0))))) |
-  del(.operations.deployments | select(length == 0), .operations.recovery.handoffs | select(length == 0),
-    .operations.recovery.points | select(length == 0), .operations.recovery | select(length == 0),
-    .operations | select(length == 0)) |
+    .value |= with_entries(select(
+      .value.deployment as $source | $retired | map(select(. == $source)) | length == 0)) |
+    select(.value | length > 0)) |
+  del(.operations.deployments | select(length == 0), .operations.recovery.points | select(length == 0)) |
+  del(.operations.recovery | select(length == 0)) |
+  del(.operations | select(length == 0)) |
   del(.deployments[] | select(.cluster == strenv(CLUSTER_ID))) |
   del(.clusters[strenv(CLUSTER_ID)], .vms[strenv(VM_ID)])' "$VALUES"
 cd "$WORK_DIR"
 ```
 
-The selected cluster, VM and deployments and their resource-bound SSH, protected-input, storage and TLS selections are removed from `installation.yaml`. Surviving owners retain their unrelated consumers; an emptied consumer list is omitted. For a recovery handoff, selected source-point identity and available source observations are retained as a disposal snapshot when its canonical deployment is removed. Removing a target withdraws its accepted/active target observation without declaring a new target or deleting the source record. Other points tied only to removed deployments are cleared from inventory, not from backup storage. Keep shared SSH identities, provider bindings, networks, service configuration, backup repositories and other installation entries. This does not delete encrypted entries, their history or protected local files; disposal remains a separate retention decision.
+The selected cluster, VM and deployments and their resource-bound SSH, protected-input, storage and TLS selections are removed from `installation.yaml`. Surviving owners retain their unrelated consumers; an emptied consumer list is omitted. Recovery points referencing removed deployments are cleared from inventory, not from backup storage. Keep shared SSH identities, provider bindings, networks, service configuration, backup repositories and other installation entries. This does not delete encrypted entries, their history or protected local files; disposal remains a separate retention decision.
 
 ## Native references
 

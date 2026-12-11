@@ -12,6 +12,8 @@ const values = join(temporary, 'installation.yaml');
 const base = join(temporary, 'base');
 mkdirSync(base);
 const docs = readFileSync(new URL('../docs/k3s.md', import.meta.url), 'utf8');
+assert.doesNotMatch(docs, /hostFacts|KUBE_SYSTEM_UID|kubeSystemUid|caSha256/,
+  'the base recipe must not retain unused host facts or cluster identity observations');
 const section = docs.split('### Derive retained issuer and storage inputs\n')[1].split('\n## ')[0];
 const blocks = [...section.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
 const env = { ...process.env, VALUES: values, CLUSTER_ID: 'cluster-1', KUBE_CONTEXT: 'fixture', CLUSTER_WORK_DIR: base };
@@ -518,25 +520,10 @@ try {
       assert.equal(after.protectedInputs['only-retiring-consumer'].consumers, undefined, 'omit empty consumer list, retain its owner and credential');
     }
     const recovery = removalFixture();
-    const observed = n => ({ application: {
-      apiVersion: 'keycloak.bartl.sh/v1alpha2', kind: 'KeycloakApplication', name: 'keycloak',
-      uid: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
-    }, volumes: [{ claim: 'state', claimUID: `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`,
-      volume: `pvc-${n}` }] });
-    recovery.clusters['cluster-1'].kubeconfig = { context: 'source' };
-    recovery.clusters['cluster-1'].observed = { api: { endpoint: 'https://192.0.2.1:6443' } };
-    recovery.clusters['cluster-2'].kubeconfig = { context: 'target' };
-    recovery.clusters['cluster-2'].observed = { api: { endpoint: 'https://192.0.2.2:6443' } };
-    recovery.deployments['app-1'].observed = observed(1);
-    recovery.deployments['app-2'].observed = observed(3);
     recovery.operations = { recovery: { points: { app: {
       selected: { deployment: 'app-1', snapshot: 'selected-snapshot' },
       unselected: { deployment: 'app-1', snapshot: 'unselected-snapshot' },
-    } }, handoffs: { app: {
-      source: 'app-1', point: 'selected', intendedTarget: 'app-2', retirementMethod: 'ordinary-stop',
-      startedAt: '2026-12-10T12:00:00Z', retiredAt: '2026-12-10T12:01:00Z',
-      target: { deployment: 'app-2', state: 'accepted', observedAt: '2026-12-10T12:02:00Z',
-        recoverySeconds: 120, acceptance: { restrictedAccess: true, outboundIsolation: true, writeRead: true, backupReadback: true } },
+      target: { deployment: 'app-2', snapshot: 'target-snapshot' },
     } } } };
     validRemoval(recovery);
     removalEnv.CLUSTER_ID = 'cluster-2';
@@ -546,84 +533,26 @@ try {
     assert.equal(targetFirst.status, 0, `${provider}: target-only removal: ${targetFirst.stderr}`);
     const sourceStillLive = yaml(removalValues);
     validRemoval(sourceStillLive);
-    assert.equal(sourceStillLive.operations.recovery.handoffs.app.target, undefined);
-    assert.equal(sourceStillLive.operations.recovery.handoffs.app.disposedSource, undefined);
-    assert.deepEqual(sourceStillLive.operations.recovery.points.app, recovery.operations.recovery.points.app);
-    removalEnv.CLUSTER_ID = 'cluster-1';
-    removalEnv.VM_ID = 'vm-1';
-    writeFileSync(removalValues, JSON.stringify(recovery));
-    const sourceRemoval = runRemoval(`${guard}\n${cleanup}`);
-    assert.equal(sourceRemoval.status, 0, `${provider}: source disposal: ${sourceRemoval.stderr}`);
-    const disposed = yaml(removalValues);
-    validRemoval(disposed);
-    const handoff = disposed.operations.recovery.handoffs.app;
-    assert.deepEqual(handoff.target, recovery.operations.recovery.handoffs.app.target);
-    assert.deepEqual(handoff.disposedSource, {
-      disposedAt: handoff.disposedSource.disposedAt, cluster: 'cluster-1', context: 'source',
-      api: 'https://192.0.2.1:6443', namespace: 'app', package: 'app', observed: observed(1),
+    assert.deepEqual(sourceStillLive.operations.recovery.points.app, {
+      selected: recovery.operations.recovery.points.app.selected,
+      unselected: recovery.operations.recovery.points.app.unselected,
     });
-    assert.deepEqual(disposed.operations.recovery.points.app, { selected: recovery.operations.recovery.points.app.selected });
-    // Execute the unchanged cleanup with local clocks, but retain real UTC disposal time.
-    const disposalFormat = cleanup.match(/"disposedAt": \(now (\|[^\n]+)\),/);
-    assert.ok(disposalFormat, `${provider}: extract the native disposal timestamp pipeline`);
-    for (const [zone, winter, summer] of [
-      ['UTC', '2026-01-10T12:00:00Z', '2026-07-10T12:00:00Z'],
-      ['Europe/Berlin', '2026-01-10T13:00:00+01:00', '2026-07-10T14:00:00+02:00'],
-      ['America/New_York', '2026-01-10T07:00:00-05:00', '2026-07-10T08:00:00-04:00'],
-      ['Asia/Kathmandu', '2026-01-10T17:45:00+05:45', '2026-07-10T17:45:00+05:45'],
-    ]) {
-      const env = { ...removalEnv, TZ: zone };
-      for (const [instant, expected] of [[winter, '2026-01-10T12:00:00Z'], [summer, '2026-07-10T12:00:00Z']]) {
-        // Freeze only the input instant; exercise the exact formatting pipeline from the recipe.
-        const fixed = spawnSync('yq', ['-n', `strenv(FIXED_INSTANT) | tz(strenv(TZ)) ${disposalFormat[1]}`],
-          { env: { ...env, FIXED_INSTANT: instant }, encoding: 'utf8' });
-        assert.equal(fixed.status, 0, `${provider}/${zone}: ${fixed.stderr}`);
-        assert.equal(fixed.stdout.trim(), expected, `${provider}/${zone}: normalize winter and summer to UTC`);
-      }
-      writeFileSync(removalValues, JSON.stringify(recovery));
-      const before = Date.now();
-      const result = spawnSync('bash', ['-c', `${guard}\n${cleanup}`], { env, encoding: 'utf8' });
-      const after = Date.now();
-      assert.equal(result.status, 0, `${provider}/${zone}: ${result.stderr}`);
-      const removed = yaml(removalValues);
-      validRemoval(removed);
-      const timestamp = removed.operations.recovery.handoffs.app.disposedSource.disposedAt;
-      assert.match(timestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
-      const disposedAt = Date.parse(timestamp);
-      assert.ok(disposedAt >= Math.floor(before / 1000) * 1000 && disposedAt <= after,
-        `${provider}/${zone}: ${timestamp} must be the actual disposal instant at whole-second precision`);
-    }
-    removalEnv.CLUSTER_ID = 'cluster-2';
-    removalEnv.VM_ID = 'vm-2';
-    writeFileSync(removalValues, JSON.stringify(disposed));
-    assert.equal(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: final target disposal`);
-    const retired = yaml(removalValues);
-    validRemoval(retired);
-    assert.equal(retired.operations.recovery.handoffs.app.target, undefined);
-    assert.deepEqual(retired.operations.recovery.points.app, disposed.operations.recovery.points.app);
-    assert.deepEqual(retired.operations.recovery.handoffs.app.disposedSource, handoff.disposedSource);
-    assert.deepEqual(retired.clusters ?? {}, {});
-    assert.deepEqual(retired.vms ?? {}, {});
     removalEnv.CLUSTER_ID = 'cluster-1';
     removalEnv.VM_ID = 'vm-1';
-    const incomplete = structuredClone(recovery);
-    delete incomplete.deployments['app-1'].observed;
-    // Independent isolation permits absent source observation; ordinary-stop cannot archive it.
-    incomplete.operations.recovery.handoffs.app.retirementMethod = 'independent-isolation';
-    validRemoval(incomplete);
-    writeFileSync(removalValues, JSON.stringify(incomplete));
-    assert.equal(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: independent isolation`);
-    const unconfirmed = structuredClone(incomplete);
-    delete unconfirmed.operations.recovery.handoffs.app.retiredAt;
-    validRemoval(unconfirmed);
-    writeFileSync(removalValues, JSON.stringify(unconfirmed));
-    assert.equal(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: isolation without retirement timestamp`);
-    validRemoval(yaml(removalValues));
-    incomplete.operations.recovery.handoffs.app.retirementMethod = 'ordinary-stop';
-    writeFileSync(removalValues, JSON.stringify(incomplete));
-    const originalRecord = readFileSync(removalValues, 'utf8');
-    assert.notEqual(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: ordinary-stop needs source observation`);
-    assert.equal(readFileSync(removalValues, 'utf8'), originalRecord);
+    assert.equal(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: final source removal`);
+    const removed = yaml(removalValues);
+    validRemoval(removed);
+    assert.equal(removed.operations, undefined, 'omit empty recovery selections without archiving removed resources');
+    assert.deepEqual(removed.clusters ?? {}, {});
+    assert.deepEqual(removed.vms ?? {}, {});
+    // Removing only the source preserves the target's selected input.
+    writeFileSync(removalValues, JSON.stringify(recovery));
+    assert.equal(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: source-only removal`);
+    const targetStillLive = yaml(removalValues);
+    validRemoval(targetStillLive);
+    assert.deepEqual(targetStillLive.operations.recovery.points.app, {
+      target: recovery.operations.recovery.points.app.target,
+    });
     // B's literal source IDs are prefixes of C's replacement IDs. A remains independent.
     const prefixed = removalFixture();
     prefixed.vms['vm-10'] = structuredClone(prefixed.vms['vm-1']);
@@ -636,30 +565,22 @@ try {
       configFile: 'clusters/cluster-10/ssh.config',
     };
     prefixed.tls['issuer-10'] = { ...structuredClone(prefixed.tls['issuer-1']), cluster: 'cluster-10' };
-    for (const [cluster, context, host] of [
-      ['cluster-1', 'B', '192.0.2.1'], ['cluster-10', 'C', '192.0.2.10'],
-    ]) {
-      prefixed.clusters[cluster].kubeconfig = { context };
-      prefixed.clusters[cluster].observed = { api: { endpoint: `https://${host}:6443` } };
-    }
     delete prefixed.deployments['app-1'];
     prefixed.storage['state-1'].deployment = 'keycloak';
     prefixed.storage['state-1'].name = 'extra-state';
     prefixed.protectedInputs['input-1'].consumers = [{ kind: 'deployment', id: 'keycloak' }];
     prefixed.protectedInputs['only-retiring-consumer'].consumers = [{ kind: 'deployment', id: 'keycloak' }];
-    prefixed.operations = { deployments: {}, recovery: { points: {}, handoffs: {} } };
+    prefixed.operations = { deployments: {}, recovery: { points: {} } };
     const sourceTargets = [
       ['keycloak', 'keycloak-replacement'], ['forgejo', 'forgejo-replacement'], ['paperless', 'paperless-replacement'],
     ];
-    for (const [index, [source, target]] of sourceTargets.entries()) {
+    for (const [source, target] of sourceTargets) {
       prefixed.services[source] = {};
       prefixed.deployments[source] = {
         instance: source, package: 'app', cluster: 'cluster-1', namespace: source, release: source,
-        observed: observed(10 + index * 4),
       };
       prefixed.deployments[target] = {
         ...structuredClone(prefixed.deployments[source]), cluster: 'cluster-10',
-        observed: observed(12 + index * 4),
       };
       for (const id of [source, target]) {
         prefixed.operations.deployments[id] = { maintenance: true };
@@ -673,11 +594,6 @@ try {
         selected: { deployment: source, snapshot: 'unselected-prefix-snapshot' },
         'selected-long': { deployment: source, snapshot: 'selected-snapshot' },
         target: { deployment: target, snapshot: 'target-snapshot' },
-      };
-      prefixed.operations.recovery.handoffs[source] = {
-        ...structuredClone(recovery.operations.recovery.handoffs.app),
-        source, point: 'selected-long', intendedTarget: target,
-        target: { ...structuredClone(recovery.operations.recovery.handoffs.app.target), deployment: target },
       };
     }
     prefixed.protectedInputs['input-10'] = {
@@ -725,14 +641,6 @@ try {
       assert.equal(existsSync(providerLog), false);
       assert.equal(readFileSync(removalValues, 'utf8'), before);
     }
-    // The guard must not demand B's provenance when only prefixed C targets retire.
-    const incompleteB = structuredClone(prefixed);
-    delete incompleteB.deployments.keycloak.observed;
-    delete incompleteB.clusters['cluster-1'].kubeconfig;
-    removalEnv.CLUSTER_ID = 'cluster-10';
-    removalEnv.VM_ID = 'vm-10';
-    writeFileSync(removalValues, JSON.stringify(incompleteB));
-    assert.equal(runRemoval(guard).status, 0, `${provider}: guard checks exact retiring sources only`);
     writeFileSync(removalValues, JSON.stringify(prefixed));
     for (const [stage, cluster, vm] of [['C', 'cluster-10', 'vm-10'], ['B', 'cluster-1', 'vm-1'], ['A', 'cluster-2', 'vm-2']]) {
       removalEnv.CLUSTER_ID = cluster;
@@ -754,9 +662,7 @@ try {
         assert.deepEqual(after.sshAccess.endpoints['guest-1'], prefixed.sshAccess.endpoints['guest-1']);
         assert.equal(after.sshAccess.endpoints['guest-10'], undefined);
         for (const [source, target] of sourceTargets) {
-          const expected = structuredClone(prefixed.operations.recovery.handoffs[source]);
-          delete expected.target;
-          assert.deepEqual(after.operations.recovery.handoffs[source], expected);
+          assert.equal(after.operations.recovery.points[source].target, undefined);
           assert.deepEqual(after.operations.recovery.points[source], {
             selected: prefixed.operations.recovery.points[source].selected,
             'selected-long': prefixed.operations.recovery.points[source]['selected-long'],
@@ -772,12 +678,8 @@ try {
         assert.deepEqual(after.protectedInputs['service-owned'].consumers, [{ kind: 'service', id: 'keycloak' }]);
       } else {
         for (const [source] of sourceTargets) {
-          const handoff = after.operations.recovery.handoffs[source];
-          assert.equal(handoff.disposedSource.cluster, 'cluster-1');
-          assert.deepEqual(handoff.disposedSource.observed, prefixed.deployments[source].observed);
-          assert.deepEqual(after.operations.recovery.points[source], {
-            'selected-long': prefixed.operations.recovery.points[source]['selected-long'],
-          }, `${provider}: preserve the exact selected point, not its key prefix`);
+          assert.equal(after.operations?.recovery?.points?.[source], undefined,
+            `${provider}: remove points for the exact retired deployment, without a historical snapshot`);
         }
         assert.ok(after.protectedInputs['service-owned'], 'same ID, different owner kind survives');
       }

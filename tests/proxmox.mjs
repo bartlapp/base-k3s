@@ -20,7 +20,7 @@ const recording = blockContaining('export OBSERVED');
 const creation = blockContaining('qm create ');
 const importing = blockContaining('import-from=');
 const policy = blockContaining('ALLOWED_IPV4_CIDRS=$(yq');
-const disposal = blockContaining('as $retired');
+const disposal = blockContaining('del(.clusters[strenv(CLUSTER_ID)], .vms[strenv(VM_ID)])');
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'proxmox-recipe-'));
 const installation = path.join(temporary, 'installation with spaces');
 const bin = path.join(temporary, 'bin');
