@@ -7,11 +7,18 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
 const procedure = readFileSync(new URL('../docs/k3s.md', import.meta.url), 'utf8');
-const discovery = [...procedure.matchAll(/^CERT_DNS_ZONE=.+\ntest -n "\$CERT_DNS_ZONE"/gm)].map(match => match[0]);
+const discovery = [
+  'Prepare an application certificate',
+  'Check renewal and endpoint adoption',
+  'Remove application certificate',
+].map(heading => {
+  const section = procedure.split(`## ${heading}\n`)[1]?.split('\n## ')[0];
+  const snippet = section?.match(/^CERT_DNS_ZONE=.+\ntest -n "\$CERT_DNS_ZONE"/m)?.[0];
+  assert.ok(snippet, `Missing DNS authority discovery in ${heading}`);
+  return snippet;
+});
 
-test('issuance and fresh-shell renewal preserve the caller DNS zone', () => {
-  assert.equal(discovery.length, 2);
-  assert.equal((procedure.match(/for server in \$\(dig \+short "\$CERT_DNS_ZONE" NS\)/g) || []).length, 2);
+test('issuance, renewal and retirement preserve the caller DNS zone', () => {
   for (const snippet of discovery) {
     for (const existing of [true, false]) {
       const script = `${existing ? 'DNS_ZONE=example.org' : 'unset DNS_ZONE'}

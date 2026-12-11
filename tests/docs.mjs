@@ -19,7 +19,6 @@ const headings = text => {
     counts.set(base, count + 1);
     result.add(count ? `${base}-${count}` : base);
   }
-  for (const match of text.matchAll(/<a\s+(?:id|name)=["']([^"']+)["']/g)) result.add(match[1]);
   return result;
 };
 
@@ -47,9 +46,6 @@ for (const file of files) {
 }
 
 const entry = headings(read('README.md'));
-for (const anchor of ['get-the-base-recipe', 'register-the-hetzner-project', 'define-the-new-cluster', 'prepare-ssh-access', 'install-k3s', 'enable-workstation-access', 'install-certificate-management', 'verify-the-base', 'retain-access-and-continue', 'remove-the-selected-cluster']) {
-  assert.ok(entry.has(anchor), `Missing compatibility anchor ${anchor}`);
-}
 const common = read('docs/k3s.md');
 assert.doesNotMatch(common, /\b(?:hcloud|qm|pvesh|pveum|pvesm)\b/, 'Common procedure must contain no provider CLI');
 assert.match(common, /v1\.36\.5\+k3s1/);
@@ -79,7 +75,6 @@ assert.match(common, /--from-file=HOSTINGDE_API_KEY=<\(printf %s "\$HOSTINGDE_AP
 assert.doesNotMatch(common, /DESEC_TOKEN|UNITED_DOMAINS_DNS|ionos-secret|apiKeySecretRef/);
 assert.match(common, /cmctl renew "\$TLS_SECRET"/);
 assert.match(common, /curl --cacert "\$CLIENT_CA_BUNDLE" --silent --show-error --output \/dev\/null \\\n\s+--write-out '%\{certs\}' "https:\/\/\$TLS_HOST\/" \| openssl x509 -noout -serial/);
-assert.match(common, /curl 7\.88 or newer with a TLS backend supporting/);
 assert.match(common, /test "\$NEW_SERIAL" != "\$OLD_SERIAL"/);
 assert.match(common, /test "\$ENDPOINT_SERIAL" = "\$NEW_SERIAL"/);
 const renewal = common.split('## Check renewal and endpoint adoption\n')[1];
@@ -120,4 +115,4 @@ assert.ok(proxmox.indexOf("qm set '$REQUESTED_VMID' --onboot 1") >
   proxmox.indexOf('## Verify guest access and hand over'),
   'Automatic startup follows guest preparation checks');
 assert.doesNotMatch(proxmox, /qm destroy[^\n]*(?:--purge|--destroy-unreferenced-disks)/);
-console.log(`Documentation checks passed: ${blocks} Bash blocks, ${links} local links, compatibility anchors and shared-profile boundaries.`);
+console.log(`Documentation checks passed: ${blocks} Bash blocks, ${links} local links and shared-profile boundaries.`);

@@ -125,7 +125,7 @@ hcloud location describe "$LOCATION"
 hcloud server list
 ```
 
-This Hetzner profile admits SSH/API from your current public IPv4 only and HTTP/HTTPS from public IPv4/IPv6 clients. Confirm that these are the authorized administrator and application networks before continuing. This is a provider-profile access decision, not a requirement of cert-manager or a choice of certificate issuer. Create a dedicated firewall. Record its ID immediately:
+This Hetzner profile admits SSH/API from your current public IPv4 only and HTTP/HTTPS from public IPv4/IPv6 clients. Confirm these are the authorized administrator and application networks. Create a dedicated firewall and record its ID immediately:
 
 ```bash
 ADMIN_IPV4=$(curl --ipv4 --fail --silent --show-error https://api.ipify.org)
@@ -220,15 +220,13 @@ Retain the public authentication identity and connection metadata through [Retai
 
 ## Continue with K3s
 
-The provider handoff is one recorded self-managed single-node cluster, its observed `https://IPv4:6443` API endpoint, and retained SSH connection metadata in `$WORK_DIR/clusters/$CLUSTER_ID/base`. The SSH alias `$CLUSTER_ID-node1` uses root and the operator's normal known_hosts. Complete the interactive first contact and identity/address checks above before proceeding; do not reset trust on an unexplained key change.
-
-Enter cluster scope, not provider `base/` scope:
+After the provider and retained-access checks succeed, enter cluster scope:
 
 ```bash
 cd "$WORK_DIR/clusters/$CLUSTER_ID"
 ```
 
-Continue at the next prompt with [Install K3s](k3s.md#install-k3s). The cluster scope uses retained SSH/Kubernetes access, not provider credentials; leave the provider token in the administration shell when using a separate cluster shell.
+Continue at the next prompt with [Install K3s](k3s.md#install-k3s). Cluster scope uses retained SSH/Kubernetes access without provider credentials.
 
 ## If your public IP changed
 
@@ -270,9 +268,7 @@ Require TCP 22/6443 to allow only your new IPv4/32. Return to cluster scope with
 
 ## Remove the selected cluster
 
-This removes one fully provisioned single-node cluster created by this recipe: its VM, dedicated firewall and primary IPs. Deleting the VM destroys its node-local application data. Complete application removal or confirm source retirement, settle backup/data retention and remove the cluster's service DNS records first. Do not restart a retired source merely to uninstall it.
-
-For service names pointing to this VM, remove their records at the DNS provider and confirm absence on the authoritative nameservers before releasing the addresses. An accepted API deletion alone does not establish DNS absence; account for the records' TTL before reusing a name.
+This removes one fully provisioned single-node cluster created by this recipe: its VM, dedicated firewall and primary IPs, destroying node-local application data. First complete the README's [cluster-removal prerequisites](../README.md#remove-the-selected-cluster), including application finalization or source retirement, retention decisions, exact service-DNS cleanup and certificate cleanup.
 
 From the prepared cluster directory, select its machine context:
 

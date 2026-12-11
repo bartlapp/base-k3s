@@ -155,7 +155,7 @@ direnv allow "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
 cd "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
 ```
 
-Validate the record with the matching [installation schema and validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record) before provisioning. Older schema revisions without Proxmox support are not compatible merely because they also say version 1.
+Validate the record with the matching [installation schema and validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record) before provisioning.
 
 ## Prepare the host operation
 
@@ -361,7 +361,7 @@ test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyC
 
 Require Debian 13, `x86_64`, UID `0` from sudo and the recorded VM name as the guest hostname. A failed check blocks K3s installation.
 
-Retain the public authentication identity and connection metadata through [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), using `export SSH_USER=debian`. Complete its reload and batch hostname check before K3s. The generated cluster-local SSH config preserves the normal package interface; the root Include additionally supplies the short alias.
+Retain the public authentication identity and connection metadata through [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), using `export SSH_USER=debian`. Complete its reload and batch hostname check before K3s.
 
 ### Guest network and egress
 
@@ -489,7 +489,7 @@ yq -i '.vms[strenv(VM_ID)].observed.ipv4 = strenv(HOST) |
 cd "$WORK_DIR/clusters/$CLUSTER_ID"
 ```
 
-At the next prompt, follow [Install K3s](k3s.md#install-k3s). This cluster scope clears Proxmox fields. The common procedure consumes the retained API address, guest SSH binding and declared environment, not hypervisor access or credentials. An endpoint recorded before bootstrap is a target binding, not a claim that the API is already running.
+At the next prompt, follow [Install K3s](k3s.md#install-k3s) using the retained API address and guest SSH binding, without hypervisor credentials. The API becomes available after bootstrap.
 
 ## Check and maintain guest admission
 
@@ -533,7 +533,7 @@ An absent VM or UUID mismatch stops management. Reconcile ownership with the pro
 
 ## Remove the selected cluster
 
-This deletes the selected managed VM and its attached VM-owned disks, including node-local application state. First retire or remove its applications, settle backups and retained inputs, close/remove its service access and DNS, and approve this exact loss. Do not stop or delete the Proxmox host, its shared bridge, pool or unrelated guests.
+This deletes the selected managed VM and its attached VM-owned disks, including node-local application state. First complete the README's [cluster-removal prerequisites](../README.md#remove-the-selected-cluster), including application finalization or source retirement, retention decisions, exact service-DNS cleanup and certificate cleanup, and approve this exact loss. Do not stop or delete the Proxmox host, its shared bridge, pool or unrelated guests.
 
 Enter provider scope and run the live UUID check in **Resume and inspect the machine**. Inspect the selected record, dependent deployments and native disks/snapshots:
 

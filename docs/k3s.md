@@ -1,6 +1,6 @@
 # Common single-node K3s procedure
 
-Use this after [Hetzner provisioning](hetzner.md#continue-with-k3s) or [Proxmox provisioning](proxmox.md), not instead of provider preparation. It installs the same single-node K3s profile on Debian 13 amd64: Traefik preserving client source addresses, node-local storage, the bundled NetworkPolicy controller and cert-manager. It does not provide HA, replicated storage, application backups or a provider-independent qualification guarantee.
+Use this after [Hetzner provisioning](hetzner.md#continue-with-k3s) or [Proxmox provisioning](proxmox.md). It installs the single-node K3s profile on Debian 13 amd64: Traefik preserving client source addresses, node-local storage, the bundled NetworkPolicy controller and cert-manager. It supplies neither HA nor replicated storage; application packages own backups.
 
 ## Install K3s
 
@@ -229,13 +229,13 @@ Continue with hosting.de below in each selected cluster. Runtime Kubernetes Secr
 
 ### hosting.de
 
-Start in the cluster's workstation Bash shell with cert-manager installed, explicit `KUBECONFIG`/`KUBE_CONTEXT`, Helm, kubectl, Mike Farah yq v4, jq and dig. Supply only the authorized zone-scoped runtime credential as `HOSTINGDE_API_KEY`; never use a provider operator/admin token in Kubernetes. Keep tracing off. Complete encrypted retention above first for the two-store path. Verify the selected zone's authoritative servers and public delegation agree before issuing: a zone visible through the API alone is not public DNS. Do not recreate zones or change delegation/DNSSEC here.
+Start in the cluster's workstation Bash shell with cert-manager installed, explicit `KUBECONFIG`/`KUBE_CONTEXT`, Helm, kubectl, Mike Farah yq v4, jq and dig. Supply only the authorized zone-scoped runtime credential as `HOSTINGDE_API_KEY`; never use a provider operator/admin token in Kubernetes. Keep tracing off. Complete encrypted retention above first for the two-store path. Verify the selected zone's authoritative servers and public delegation agree before issuing. Do not recreate zones or change delegation/DNSSEC here.
 
-The [upstream source at 56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e](https://github.com/yxwuxuanl/cert-manager-lego-webhook/tree/56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e) supplies chart 1.6.2 and lego provider `hostingde`. Its [configuration](https://github.com/yxwuxuanl/cert-manager-lego-webhook/blob/56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e/internal/solver/config.go) accepts `envFrom.secret`; omit solver `envs` entirely because even an empty map takes precedence over the Secret. The stock chart grants broad Secret/configmap reads. **Never install it directly.** Render locally and replace its webhook role before any apply, as below. No fork or custom webhook binary is required.
+Use chart 1.6.2 from the [pinned upstream source](https://github.com/yxwuxuanl/cert-manager-lego-webhook/tree/56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e). Its [solver configuration](https://github.com/yxwuxuanl/cert-manager-lego-webhook/blob/56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e/internal/solver/config.go) requires omitting `envs`, even an empty map, to use `envFrom.secret`. Never install the stock chart directly: render and restrict its broad Secret/configmap grants below.
 
-The solver reconstructs key authorization from the selected issuer's ACME account private key. Consequently this integration exposes exactly that account Secret, as well as the DNS runtime Secret, to the webhook. Its informer also lists/watches Challenges in all namespaces. The procedure grants neither Secret listing nor arbitrary Secret/configmap reads, nor namespaced Issuer access. Use one selected ClusterIssuer and its account only. The cert-manager cluster-resource namespace must be the webhook namespace (`cert-manager` in this recipe); inspect the cert-manager deployment's arguments and stop if configured differently. Do not silently expand privileges to compensate.
+The webhook can read the selected issuer's ACME account Secret and DNS runtime Secret, and list/watch Challenges across namespaces. Use one selected ClusterIssuer and its account only. Inspect the cert-manager deployment's arguments: its cluster-resource namespace must be the webhook namespace (`cert-manager` here). Stop if configured differently; do not expand privileges to compensate.
 
-Choose the authorized service suffix and ACME server once; keep caller-supplied values. Use staging for a disposable exercise and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/README.md#prepare-test-client-trust), never disabled TLS verification. This recipe has not yet been validated through live cert-manager issuance with hosting.de; registration Ready alone does not qualify it.
+Choose the authorized service suffix and ACME server once; keep caller-supplied values. Use staging for a disposable exercise and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/README.md#prepare-test-client-trust), never disabled TLS verification.
 
 ```bash
 set +x
@@ -264,11 +264,11 @@ yq -i '.tls[strenv(CLUSTER_ID)] = {
 }' "$VALUES"
 ```
 
-A standalone operator may supply an equivalent nonsecret record as `VALUES` and select `CLUSTER_ID`/`CLUSTER_WORK_DIR` explicitly; no pass store or Base provisioning is required. Retain that record independently. Do not put credentials in it. Application/firewall admission remains separate from issuance.
+A standalone operator may supply an equivalent nonsecret record as `VALUES` and select `CLUSTER_ID`/`CLUSTER_WORK_DIR` explicitly; no pass store or Base provisioning is required. Retain that record independently without credentials.
 
 ### Derive retained issuer and storage inputs
 
-Select `TLS_SELECTION` from the retained record. Bind credential custody either to its canonical provider reference or to the explicit protected-input binding above, whose destination is `HOSTINGDE_API_KEY`. Missing selections block reconstruction. These blocks only derive local native inputs until the explicit apply steps.
+Select `TLS_SELECTION` from the retained record. Retrieve `HOSTINGDE_API_KEY` through its canonical provider reference or independently retained protected input. The following blocks derive local inputs; resource changes begin at the explicit apply steps.
 
 ```bash
 set -euo pipefail
@@ -310,7 +310,7 @@ test "$DNS_CREDENTIAL_SECRET" != "$ACME_ACCOUNT_SECRET"
 printf '%s\n' 'groupName: lego.dns-solver' > "$CLUSTER_WORK_DIR/dns01-webhook.values.yaml"
 ```
 
-Render the unmodified chart locally. Refuse unknown API/kind pairs, then stamp the selected namespace on every known namespaced chart object: ServiceAccount, Service, Deployment, Certificate and Issuer. Replace the entire webhook ClusterRole, not just its first rule. Append namespace-scoped, name-limited roles for credentials and delegated API-server authentication. The latter allows only the standard `extension-apiserver-authentication` ConfigMap in `kube-system`; its name-filtered list/watch supports the API-server authentication controller. Apply the mixed-namespace final manifest without a namespace override.
+Render the chart with the selected namespace and restricted roles below. Apply the mixed-namespace final manifest without a namespace override.
 
 ```bash
 helm template "$WEBHOOK_RELEASE" "$WEBHOOK_CHART" \
@@ -388,7 +388,7 @@ roleRef:
 EOF
 ```
 
-Inspect the final manifest's roles and bindings before applying; never apply `dns01-webhook.stock.yaml`. No broad read grant is installed even temporarily. Keep the final render as the upgrade path too: never run `helm install` or `helm upgrade` against the stock chart. Rendered objects are managed by kubectl, not by a Helm release. Do not change chart versions without reviewing their source and rerunning the RBAC fixtures.
+Inspect the final manifest's roles and bindings before applying; never apply `dns01-webhook.stock.yaml`. Use this restricted render for upgrades too, not stock `helm install` or `helm upgrade`; kubectl owns these objects. A chart-version change requires source review and the RBAC fixtures.
 
 Only when preparing a target without this webhook, retrieve the retained runtime key through its responsible custody reference, create its runtime copy, then apply the restricted render:
 
@@ -414,7 +414,7 @@ Issuer Ready confirms ACME registration, not DNS validation. Continue with [Prep
 
 For teardown, follow [Remove application certificate](#remove-application-certificate). Application uninstall does not remove these independently managed Certificates or suspend renewal.
 
-Do not retain generated manifests as another authority. Ignore derived `dns01-issuer.yaml`, `dns01-webhook.values.yaml`, `dns01-webhook.stock.yaml` and `dns01-webhook.yaml` in installation Git.
+Ignore derived `dns01-issuer.yaml`, `dns01-webhook.values.yaml`, `dns01-webhook.stock.yaml` and `dns01-webhook.yaml` in installation Git.
 
 For each application-owned external PVC, retain `storage.<selection>` with `deployment`, `name`, `size`, `accessModes`, optional `storageClass` and `volumeMode`; deployment owns its cluster and namespace. Do not infer claims from existing files or inspect live claims as permission to resize them. Select one retained claim and derive its native input before the owning package's ordinary procedure:
 
@@ -469,7 +469,7 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get secret "$TLS_SECRET" \
   openssl base64 -d -A | openssl x509 -noout -subject -issuer -dates -text
 ```
 
-Require the selected hostname in the `X509v3 Subject Alternative Name` section of the certificate text. This inspection works with OpenSSL and macOS LibreSSL. Return to the package's installation step with the ready TLS Secret. Application DNS must reach the intended ingress for useful HTTPS access, but its A/AAAA route is not required for DNS-01 validation. The Certificate has no application Helm ownership; removing or stopping the application does not remove or suspend renewal.
+Require the selected hostname in the `X509v3 Subject Alternative Name` section. Return to the package's installation step with the ready TLS Secret. Application DNS must reach the intended ingress for HTTPS access, but its A/AAAA route is not required for DNS-01 validation. Stopping or removing the application does not suspend this independently owned Certificate's renewal.
 
 On resumption, inspect the existing Certificate and Secret instead of recreating them. On failure, inspect `kubectl --context "$KUBE_CONTEXT" -n "$NS" get certificate,certificaterequest,order,challenge` and `kubectl --context "$KUBE_CONTEXT" -n "$NS" describe challenge`. Correct the reported provider, credential, DNS or propagation problem, then repeat the wait. Do not switch solver, copy a certificate or bypass TLS verification.
 

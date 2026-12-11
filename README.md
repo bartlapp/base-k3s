@@ -2,9 +2,9 @@
 
 An example base for Bartlized services: independent single-node K3s clusters on Hetzner or Proxmox, each running on a Debian 13 amd64 VM with Traefik, node-local storage, NetworkPolicy and cert-manager. Each pass through this recipe adds one cluster to the installation.
 
-This repository contains the maintained public recipe and context tools. Keep actual installation records, protected inputs, internal operating decisions and raw qualification output outside the product repository. Historical private repositories remain archives, not parallel maintained versions.
+Keep actual installation records, protected inputs and raw qualification output outside this product repository.
 
-For changes to this recipe or its context tools, start at [repository instructions](AGENTS.md). The shared [operator-procedure and qualification standard](https://github.com/bartlapp/bartl-app/blob/main/docs/how-to-bartlize.md#deliver-a-usable-package) governs Base's infrastructure procedures as well as the application handoffs.
+For changes to the recipe or context tools, start at [repository instructions](AGENTS.md).
 
 - [Prerequisites](#prerequisites)
 - [Create a cluster](#get-the-base-recipe)
@@ -72,11 +72,6 @@ cat .envrc
 direnv allow
 ```
 
-<a id="register-the-hetzner-project"></a>
-<a id="define-the-new-cluster"></a>
-<a id="create-the-vm-with-hetzner"></a>
-<a id="prepare-ssh-access"></a>
-
 ## Choose the provider
 
 Follow one complete provider procedure to establish a new VM and retained SSH access, then continue with the [common K3s procedure](docs/k3s.md#install-k3s):
@@ -88,11 +83,6 @@ Both paths retain the VM identity, IPv4 API endpoint and SSH access, then hand o
 
 New VMs use `<customer>-cNn1` as their provider name, guest hostname and initial Kubernetes node name. Choose a stable positive `N` through the new cluster key `cluster-N`; Base currently creates only node `n1` per cluster. Numbers are identities, not map positions: removing another cluster does not renumber them. If a customer has several installations, allocate noncolliding cluster numbers for new VMs. Retain the resulting name in `vms.<id>.configuration.name`; resumption uses recorded names unchanged.
 
-<a id="enable-workstation-access"></a>
-<a id="install-certificate-management"></a>
-<a id="verify-the-base"></a>
-<a id="retain-access-and-continue"></a>
-
 ## Install K3s
 
 After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Applications consume configured TLS Secrets. Prepare separate [DNS-01 issuance](docs/k3s.md#prepare-dns-01-issuance) through hosting.de and the upstream lego webhook with restricted rendered RBAC, then [each application certificate](docs/k3s.md#prepare-an-application-certificate). Independently supplied certificates remain supported.
@@ -101,9 +91,7 @@ After provider preparation, follow [the common K3s procedure](docs/k3s.md#instal
 
 For a fresh checkout, retain the reviewed root `.envrc` as executable delivery code and `installation.yaml` as configuration authority. Enter the root and wait for activation; public SSH/trust and per-shell Kubernetes configuration derive there. If cluster/base/deployment selectors were not retained, prepare them from the record below before using those directories. This creates only local selectors, not infrastructure. Do not ignore the root `.envrc` in Git.
 
-The root `.envrc` supplies `load_cluster` and `load_deployment`. Cluster selectors source the root and select a cluster key; deployment selectors source their cluster selector and select a deployment key. The loader validates membership and directory identity, then exports `CLUSTER_ID`, `KUBE_CONTEXT`, `DEPLOYMENT`, `INSTANCE`, `NS`, `RELEASE`, `PACKAGE`, `PACKAGE_VERSION`, `CHART_REF`, `INSTALL_DIR` and `CHART`. Returning to cluster scope clears deployment metadata; installation scope clears package cluster metadata. Public-profile interactive context and namespace are independent of these explicit command targets.
-
-After successful deployment activation, the loader shows the matching recorded-version README: Bartl's `oci://ghcr.io/bartlapp/<repository>` convention maps to `https://github.com/bartlapp/<repository>/blob/v<version>/README.md`. Other chart sources hand off to their owning artifact documentation without an inferred URL. The message neither downloads nor opens anything and does not change interactive context or namespace selection.
+Cluster selectors select the recorded cluster; deployment selectors additionally select its package, namespace and release. Their explicit command targets remain independent of interactive public-profile context and namespace selection.
 
 Select one recorded cluster; commands refuse existing selectors instead of overwriting local work:
 
@@ -161,15 +149,13 @@ cat "$SELECTOR_DIRECTORY/.envrc"
 direnv allow "$SELECTOR_DIRECTORY"
 ```
 
-Enter the selected directory and wait for the next prompt. Follow the displayed package instructions with its retained `KUBE_CONTEXT`, deployment and namespace. Keep generated selectors rebuildable or retain their reviewed code; their paths and selections must continue to derive from the inventory. No native file supplies missing configuration.
+Enter the selected directory and wait for the next prompt. Follow the displayed recorded-version package instructions with its retained `KUBE_CONTEXT`, deployment and namespace. Keep generated selectors rebuildable or retain their reviewed code.
 
 ## Work with an existing cluster
 
 Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) for interactive Kubernetes and native SSH, or [service operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#work-with-a-service) for application work. This recipe owns provider maintenance, selector reconstruction and access preparation below; do not repeat provisioning to resume an installation.
 
 Once the workstation is prepared, use ordinary `cd` and the normal direnv prompt hook. The installation loader replaces inherited Kubernetes/password-store access and clears native Helm/Kubernetes target and authentication overrides, including kubectl preferences that can inject flags. It leaves the selected GPG identity, SSH agent and native operation preferences unchanged; Helm registry/cache configuration remains available for artifact acquisition. Leaving the installation restores the caller's environment.
-
-<a id="if-your-public-ip-changed"></a>
 
 ### If your administrative address changed
 
@@ -189,9 +175,9 @@ Run `exit` in the VM shell to return to the workstation before changing scope.
 
 This optional access mode uses native Kubernetes exec authentication: `pass show` decrypts the stored `ExecCredential` and returns it directly to the Kubernetes client. No credential plugin, lifecycle hook, daemon or plaintext credential cache is required. Install `pass`, `jq`, `openssl` and `shasum` in addition to the workstation prerequisites. Keep the existing `GNUPGHOME`; authorize its identity for the installation's protected store beforehand. The loader never selects a keyring or changes GPG cache policy.
 
-A writable temporary directory is required for these nonsecret working files. An unsafe cache path is never followed; if necessary, the loader creates a separate disabled-only temporary directory, retained until temporary-directory cleanup. If even that cannot be created, `KUBECONFIG` points to the existing installation directory, which native kubectl rejects locally as a directory rather than falling back to another target.
+A writable temporary directory is required for the nonsecret working kubeconfig. If no safe working file can be created, native clients are disabled rather than falling back to another target.
 
-The [workstation setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md) initializes a caller-owned `BARTL_SHELL_SESSION` before the normal direnv hook in each interactive Bash. Its format is the positive shell PID, a hyphen and 32 lowercase random hexadecimal characters; child commands inherit it, while each new interactive shell creates its own value. Do not assign it in `.envrc`, where direnv would reverse it on reload. For an already open Bash, initialize it once before entering the installation:
+The [one-time workstation setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#install-and-configure) initializes `BARTL_SHELL_SESSION` before the normal direnv hook in each interactive Bash. Keep that value; do not assign it in `.envrc`. For an already open Bash without it, initialize it once before entering the installation:
 
 ```bash
 export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"
@@ -264,11 +250,11 @@ The root exposes every declared inline public access record in one writable, non
 
 The internal disabled-context name `__base_access_disabled__` is reserved and cannot be a retained cluster context.
 
-Each shell owns one disposable, writable public kubeconfig under `${TMPDIR:-/tmp}/base-k3s-<uid>/session-<BARTL_SHELL_SESSION>/`. The inline installation access inputs and encrypted pass entries are authoritative, not this generated working copy. Context and namespace survive subdirectory changes and unchanged reloads. Changing the installation or its projected public inputs resets selection. Exiting and re-entering the same unchanged installation in the same shell can retain selection; native direnv does not provide an exit callback to reset it.
+Each shell has its own disposable public kubeconfig. Retained inline access inputs and encrypted pass entries remain authoritative. Context and namespace survive subdirectory changes and unchanged reloads. Leaving and re-entering the same unchanged installation in the same shell can retain selection. Changing the installation or its projected public inputs resets selection.
 
-Later activations collect only same-user slots with a valid token, matching owner marker and known regular non-symlink files, and only when native `kill -0` confirms that the owner PID no longer exists. Live PIDs, permission failures, uncertain observations, unexpected contents and symlinks are left alone; age never authorizes removal. A reused PID conservatively delays collection, while the random nonce prevents a new shell from reusing its predecessor's selection. There is no shell-exit cleanup hook; temporary-directory cleanup can also remove these nonsecret working copies.
+Later activations remove recognized working files only for confirmed dead same-user shells; live or uncertain owners and unexpected files are left alone. Temporary-directory cleanup may also remove these nonsecret working copies.
 
-On activation the loader validates inline public access and decrypts every referenced ExecCredential without printing or writing it. `PASSWORD_STORE_DIR` is bound explicitly to the installation's sibling store in each generated exec environment. A malformed record, invalid public access, missing pass/entry or denied decryption invalidates the shell's working access file, clears command metadata and publishes a disabled configuration with a visible error. A missing, invalid or no-longer-live caller token also disables public access; `.envrc` never invents a replacement. It deliberately does not fail `.envrc`: direnv would otherwise restore the pre-installation Kubernetes target. Ordinary kubectl then fails locally on the missing named context, not against `localhost:8080`. Correct the input or unlock the inherited identity and run `direnv reload`; access is validated again. Other shells are unaffected. SSH remains independent: the selected installation's readable reviewed root `ssh.config` is exported as `BARTL_SSH_CONFIG` even when Kubernetes or pass validation fails, so existing-agent access does not require pass. If that file is absent, the variable is unset; there is no previous-installation SSH fallback.
+On activation, the loader validates inline access and decrypts every referenced ExecCredential without printing or writing it. Authentication uses the installation's sibling `PASSWORD_STORE_DIR`. Invalid records, missing credentials, denied decryption or an invalid/dead shell identifier disable Kubernetes access with a visible error and clear command metadata, without restoring a personal target. Correct the input or unlock the inherited identity and run `direnv reload`; other shells are unaffected. SSH remains independent: a readable reviewed root `ssh.config` is selected through `BARTL_SSH_CONFIG` even when Kubernetes or pass validation fails. Without that file, there is no previous-installation SSH fallback.
 
 ### Native SSH and public trust
 
@@ -276,25 +262,9 @@ Retain public authentication identities and endpoint connection metadata in `ins
 
 Each `sshAccess.endpoints.<name>` explicitly selects `owner: {kind: provider|vm, id: ...}`, `aliases`, `host`, `user`, optional `port`, `identity` and installation-relative `configFile`. Keep guest aliases such as `c1n1` and `cluster-1-node1` on the same endpoint. Use `clusters/<cluster>/base/ssh.config` for guest configs so package procedures keep their normal `-F "$CLUSTER_WORK_DIR/ssh.config"` interface. Provider administration uses its explicitly selected endpoint/config, never guessed DNS.
 
-The root alias projection uses native conditional bindings such as the following. Actual addresses, login and identity paths derive from the retained endpoint, not these illustrative values:
-
-```sshconfig
-Match originalhost c1n1 exec "test \"$BARTL_SSH_CONFIG\" = \"/home/operator/bartl/acme/acme-installation/ssh.config\""
-    HostName 192.0.2.10
-    User debian
-    IdentityFile /home/operator/bartl/acme/acme-installation/administrator.pub
-    IdentitiesOnly yes
-    AddKeysToAgent no
-    StrictHostKeyChecking ask
-    ProxyCommand none
-Match all
-```
-
-Each alias's `ProxyCommand none` precedes the workstation fallback; `Match all` ends its conditional scope.
-
 Activation derives public authentication key files, endpoint configs and installation-scoped VM bindings in root `ssh.config`, independently of pass decryption. Keep the workstation's explicitly reviewed Include and final alias fallback from the [native SSH setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh); `BARTL_SSH_CONFIG` selects this installation's root file. Provider endpoints are available only through their explicit native `-F` config, not global aliases. SSH therefore remains available when Kubernetes authentication is refused. Generated configs use `StrictHostKeyChecking ask` and normal OpenSSH known-hosts defaults, including the operator's `~/.ssh/known_hosts`. Follow the linked Operator manual's global TOFU procedure for interactive first contact after matching the intended endpoint and resource. Subsequent changed-key protection remains in force. Do not retain host keys in inventory, export extra copies, override known-hosts files or pin host-key algorithms. Batch checks use `BatchMode=yes` and `StrictHostKeyChecking=yes` after this interactive bootstrap.
 
-`certificateAuthorities.<name>` retains certificate-only PEM bundles and relative `files` destinations. Activation derives these public files without secret retrieval; it does not generate application SSH trust files. Application SSH uses the same normal OpenSSH first-connection procedure. Ignore generated paths in installation Git; deleting them and reloading must reconstruct the same native inputs. Retain the reviewed root `.envrc` as executable code; configuration and observed results belong in the record. Native files and derived selectors are rebuildable working copies, not another authority.
+`certificateAuthorities.<name>` retains certificate-only PEM bundles and relative `files` destinations, reconstructed without secret retrieval. Ignore generated paths in installation Git; deleting them and reloading must reconstruct the same native inputs.
 
 ### Retain guest SSH connection inputs
 
