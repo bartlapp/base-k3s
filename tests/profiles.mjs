@@ -393,10 +393,25 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal(sub.BARTL_SHELL_SESSION, one.BARTL_SHELL_SESSION, 'caller token survives direnv reversal');
   assert.equal(sub.KUBE_CONTEXT, 'sample-production-a', `explicit package metadata does not change interactive selection\n${first.diagnostics()}`);
   assert.equal(sub.NS, 'backup');
+  assert.match(first.diagnostics(), /Package instructions: use the owning artifact documentation for oci:\/\/example\.invalid\/restic version 0\.3\.0/);
+  assert.doesNotMatch(first.diagnostics(), /https:\/\/github\.com\//);
   active = await config(one.KUBECONFIG);
   assert.equal(active['current-context'], 'sample-production-b');
   assert.equal(active.contexts.find(item => item.name.endsWith('-b')).context.namespace, 'chosen');
-  await first.run('direnv reload');
+  record.packages.restic.chart = 'oci://ghcr.io/bartlapp/bartl-restic';
+  record.packages.restic.version = '0.4.0';
+  await writeRecord();
+  const beforeReload = first.diagnostics().length;
+  const reloaded = await first.run('direnv reload');
+  assert.equal(reloaded.PACKAGE_VERSION, '0.4.0');
+  assert.equal(reloaded.CHART_REF, record.packages.restic.chart);
+  assert.equal(reloaded.KUBE_CONTEXT, 'sample-production-a');
+  assert.equal(reloaded.NS, 'backup');
+  assert.equal(reloaded.RELEASE, 'backup');
+  assert.match(first.diagnostics().slice(beforeReload), /Package instructions: https:\/\/github\.com\/bartlapp\/bartl-restic\/blob\/v0\.4\.0\/README\.md/);
+  assert.doesNotMatch(first.diagnostics().slice(beforeReload), /blob\/v0\.3\.0/);
+  assert.equal((await config(two.KUBECONFIG))['current-context'], '__base_access_disabled__',
+    'package instruction reload leaves the other terminal independent');
   await first.enter(installation);
   assert.equal((await config(one.KUBECONFIG))['current-context'], 'sample-production-b');
   // Editing only a public input resets selection, not to the first cluster.

@@ -178,6 +178,35 @@ try {
     assert.equal(await fs.readFile(nativeFile, 'utf8'), bytes, 'supplied files remain untouched even when invalid');
   }
   await fs.writeFile(nativeFile, supplied);
+  const instructions = /Package instructions: https:\/\/github\.com\/bartlapp\/bartl-restic\/blob\/v0\.3\.0\/README\.md/;
+  const activated = spawnSync('direnv', ['exec', application, process.execPath, '-e',
+    'console.log(JSON.stringify(process.env))'], { env: environment, encoding: 'utf8' });
+  assert.equal(activated.status, 0, activated.stderr);
+  assert.match(activated.stderr, instructions, 'validated activation shows the recorded-version README');
+  const deploymentState = JSON.parse(activated.stdout);
+  assert.equal(deploymentState.KUBE_CONTEXT, 'external-k3s');
+  assert.equal(deploymentState.PACKAGE_VERSION, '0.3.0');
+  assert.equal(deploymentState.CHART_REF, record.packages.restic.chart);
+  assert.equal(deploymentState.RELEASE, 'backup');
+  assert.equal(deploymentState.INSTALL_DIR, application);
+  const replacement = path.join(application, 'deployments/replacement');
+  record.deployments.replacement = { ...record.deployments.restic, release: 'replacement' };
+  await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
+  await selector(replacement, 'source_env ../../../../.envrc\nload_deployment replacement\n');
+  const replaced = spawnSync('direnv', ['exec', replacement, process.execPath, '-e',
+    'console.log(JSON.stringify(process.env))'], { env: environment, encoding: 'utf8' });
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.match(replaced.stderr, instructions);
+  assert.equal(JSON.parse(replaced.stdout).INSTALL_DIR, replacement);
+  assert.equal(JSON.parse(replaced.stdout).RELEASE, 'replacement');
+  record.packages.restic.chart = 'oci://ghcr.io/third-party/restic';
+  await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
+  const thirdParty = spawnSync('direnv', ['exec', application, 'env'], { env: environment, encoding: 'utf8' });
+  assert.equal(thirdParty.status, 0, thirdParty.stderr);
+  assert.match(thirdParty.stderr, /Package instructions: use the owning artifact documentation for oci:\/\/ghcr.io\/third-party\/restic version 0\.3\.0/);
+  assert.doesNotMatch(thirdParty.stderr, /https:\/\/github\.com\//);
+  record.packages.restic.chart = 'oci://ghcr.io/bartlapp/bartl-restic';
+  await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
   enter(application); noMachine();
   assert.equal(environment.INSTANCE, 'restic');
   assert.equal(environment.NS, 'backup');
@@ -213,7 +242,22 @@ try {
   }
   const wrongCluster = path.join(h, 'applications/restic');
   await selector(wrongCluster, 'source_env ../../.envrc\nload_deployment restic\n');
-  assert.notEqual(spawnSync('direnv', ['exec', wrongCluster, 'env'], { env: environment, encoding: 'utf8' }).status, 0);
+  const refusedCluster = spawnSync('direnv', ['exec', wrongCluster, 'env'], { env: environment, encoding: 'utf8' });
+  assert.notEqual(refusedCluster.status, 0);
+  assert.doesNotMatch(refusedCluster.stderr, /Package instructions:/);
+  const wrongDirectory = path.join(a, 'applications/wrong');
+  await selector(wrongDirectory, 'source_env ../../.envrc\nload_deployment restic\n');
+  const refusedDirectory = spawnSync('direnv', ['exec', wrongDirectory, 'env'], { env: environment, encoding: 'utf8' });
+  assert.notEqual(refusedDirectory.status, 0);
+  assert.doesNotMatch(refusedDirectory.stderr, /Package instructions:/);
+  const version = record.packages.restic.version;
+  delete record.packages.restic.version;
+  await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
+  const refusedMetadata = spawnSync('direnv', ['exec', application, 'env'], { env: environment, encoding: 'utf8' });
+  assert.notEqual(refusedMetadata.status, 0);
+  assert.doesNotMatch(refusedMetadata.stderr, /Package instructions:/);
+  record.packages.restic.version = version;
+  await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(installation, 'installation.yaml'), 'utf8')), record);
   for (const fields of [
     { unexpected: true },

@@ -103,6 +103,8 @@ For a fresh checkout, retain the reviewed root `.envrc` as executable delivery c
 
 The root `.envrc` supplies `load_cluster` and `load_deployment`. Cluster selectors source the root and select a cluster key; deployment selectors source their cluster selector and select a deployment key. The loader validates membership and directory identity, then exports `CLUSTER_ID`, `KUBE_CONTEXT`, `DEPLOYMENT`, `INSTANCE`, `NS`, `RELEASE`, `PACKAGE`, `PACKAGE_VERSION`, `CHART_REF`, `INSTALL_DIR` and `CHART`. Returning to cluster scope clears deployment metadata; installation scope clears package cluster metadata. Public-profile interactive context and namespace are independent of these explicit command targets.
 
+After successful deployment activation, the loader shows the matching recorded-version README: Bartl's `oci://ghcr.io/bartlapp/<repository>` convention maps to `https://github.com/bartlapp/<repository>/blob/v<version>/README.md`. Other chart sources hand off to their owning artifact documentation without an inferred URL. The message neither downloads nor opens anything and does not change interactive context or namespace selection.
+
 Select one recorded cluster; commands refuse existing selectors instead of overwriting local work:
 
 ```bash
@@ -159,11 +161,11 @@ cat "$SELECTOR_DIRECTORY/.envrc"
 direnv allow "$SELECTOR_DIRECTORY"
 ```
 
-Enter the selected directory at the next prompt. Verify its retained `KUBE_CONTEXT`, deployment and namespace before following the owning package. Keep generated selectors rebuildable or retain their reviewed code; their paths and selections must continue to derive from the inventory. No native file supplies missing configuration.
+Enter the selected directory and wait for the next prompt. Follow the displayed package instructions with its retained `KUBE_CONTEXT`, deployment and namespace. Keep generated selectors rebuildable or retain their reviewed code; their paths and selections must continue to derive from the inventory. No native file supplies missing configuration.
 
 ## Work with an existing cluster
 
-Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) for interactive Kubernetes and native SSH, or [package procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#find-a-package-procedure) for application work. This recipe owns provider maintenance, selector reconstruction and access preparation below; do not repeat provisioning to resume an installation.
+Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) for interactive Kubernetes and native SSH, or [service operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#work-with-a-service) for application work. This recipe owns provider maintenance, selector reconstruction and access preparation below; do not repeat provisioning to resume an installation.
 
 Once the workstation is prepared, use ordinary `cd` and the normal direnv prompt hook. The installation loader replaces inherited Kubernetes/password-store access and clears native Helm/Kubernetes target and authentication overrides, including kubectl preferences that can inject flags. It leaves the selected GPG identity, SSH agent and native operation preferences unchanged; Helm registry/cache configuration remains available for artifact acquisition. Leaving the installation restores the caller's environment.
 
