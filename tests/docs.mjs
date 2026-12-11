@@ -70,7 +70,7 @@ assert.match(firstAccess, /cd "\$ACCESS_CLUSTER_DIRECTORY"/,
   'Two-store first access must hand back to the preserved cluster scope');
 assert.match(firstAccess, /#retain-first-or-existing-native-access/,
   'Fresh two-store provisioning must retain inline access before the common installation continues');
-for (const anchor of ['prepare-dns-01-issuance', 'prepare-an-application-certificate', 'check-renewal-and-endpoint-adoption']) {
+for (const anchor of ['prepare-dns-01-issuance', 'prepare-an-application-certificate', 'check-renewal-and-endpoint-adoption', 'remove-application-certificate']) {
   assert.ok(headings(common).has(anchor), `Missing certificate handoff ${anchor}`);
 }
 assert.match(common, /https:\/\/yxwuxuanl\.github\.io\/cert-manager-lego-webhook\//);
@@ -88,6 +88,24 @@ assert.ok([...renewal.matchAll(/```bash\n([\s\S]*?)```/g)].slice(0, 2)
   .every(match => match[1].startsWith('set -euo pipefail\n')),
   'Both renewal blocks explicitly stop on pipeline errors');
 assert.doesNotMatch(common, /tlsManaged|tls\.managed|tls\.acmeServer/);
+const removal = common.split('## Remove application certificate\n')[1];
+assert.match(removal, /delete "certificate\/\$TLS_SECRET" --wait=true/,
+  'Certificate retirement deletes only the selected Certificate');
+assert.match(removal, /get certificaterequests,orders,challenges -o yaml/,
+  'Certificate retirement keeps dependent cleanup visible');
+assert.match(removal, /dig @"\$server".*TXT \+norecurse/);
+assert.match(removal, /dig @"\$resolver" "_acme-challenge\.\$TLS_HOST" TXT \+noall/);
+assert.match(read('README.md'), /docs\/k3s\.md#remove-application-certificate/,
+  'Provider removal must follow the certificate cleanup checkpoint');
+const serviceDNS = read('README.md').split('## Remove unused service DNS assignments\n')[1]
+  .split('## Remove the selected cluster\n')[0];
+assert.ok(entry.has('remove-unused-service-dns-assignments'));
+assert.match(serviceDNS, /DNS_RETIRED_VALUE/,
+  'Service DNS cleanup selects the exact retired value, not just a hostname');
+assert.match(serviceDNS, /dig @"\$server" "\$DNS_HOST" "\$DNS_TYPE" \+norecurse/);
+assert.match(serviceDNS, /dig @"\$resolver" "\$DNS_HOST" "\$DNS_TYPE" \+noall/);
+assert.doesNotMatch(serviceDNS, /VM_ID|CLUSTER_ID|operations\.dns/,
+  'Standalone service DNS cleanup must not require Base VM or optional operation records');
 const proxmox = read('docs/proxmox.md');
 assert.match(proxmox, /imageSHA512/);
 assert.match(proxmox, /sha512sum -c -/);

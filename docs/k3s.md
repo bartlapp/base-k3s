@@ -412,7 +412,7 @@ kubectl --context "$KUBE_CONTEXT" wait clusterissuer/"$(yq -er '.tls[strenv(TLS_
 
 Issuer Ready confirms ACME registration, not DNS validation. Continue with [Prepare an application certificate](#prepare-an-application-certificate), then [renewal and endpoint adoption](#check-renewal-and-endpoint-adoption). Check authoritative and public TXT answers during the Challenge and confirm its value is removed afterwards without removing unrelated values. On failure inspect CertificateRequest, Order, Challenge and webhook logs, preserve the account and fix DNS/permissions; do not recreate the issuer or widen grants. On resumption inspect the selected deployment, ClusterIssuer and Roles, and reuse custody rather than recreating the runtime Secret.
 
-For teardown, stop certificate consumers and wait for all in-flight Challenges to clean up before deleting the runtime credential or webhook. Verify run-owned TXT values are absent at every authoritative server and through public recursion, preserving pre-existing values. Delete only the selected run's Certificate/TLS Secrets and webhook objects; do not delete shared issuers/accounts or unrelated DNS. Retain the encrypted runtime credential until its authorized lifetime ends.
+For teardown, follow [Remove application certificate](#remove-application-certificate). Application uninstall does not remove these independently managed Certificates or suspend renewal.
 
 Do not retain generated manifests as another authority. Ignore derived `dns01-issuer.yaml`, `dns01-webhook.values.yaml`, `dns01-webhook.stock.yaml` and `dns01-webhook.yaml` in installation Git.
 
@@ -512,4 +512,55 @@ done
 kubectl --context "$KUBE_CONTEXT" -n "$NS" get challenges
 ```
 
-Require authoritative answers with no run-owned TXT value and no pending challenge. Keep the webhook and credentials available until cert-manager finishes cleanup. Before disposing of a test cluster, delete its Certificates, allow any active challenges to finalize and verify DNS absence before removing addresses. Inspect and remove only confirmed run-owned leftover record IDs through the DNS provider if cleanup failed; never delete a whole zone or unrelated TXT values.
+Require authoritative answers with no run-owned TXT value and no pending challenge. Keep the webhook and credentials available until cert-manager finishes cleanup. For permanent retirement, continue with [Remove application certificate](#remove-application-certificate).
+
+## Remove application certificate
+
+Use the retired application's workstation shell and retained `KUBE_CONTEXT`, `NS`, `TLS_HOST` and `TLS_SECRET` from its package procedure. First complete the package's required stop/final capture and finalization; keep any controllers, backup access and DNS access it still needs. Perform certificate cleanup before deleting its namespace or the cluster. If the certificate or Secret is needed for retained-state reinstall or by any surviving consumer, keep it and its renewal owner.
+
+For an independently supplied certificate, skip the managed Certificate/Challenge steps below and use its supplier's retirement procedure. Preserve shared issuance/renewal resources. On a live cluster, the selected Secret may be deleted through the conditional Secret-deletion step below; otherwise return to the calling package after supplier-owned cleanup.
+
+If the source cluster is unavailable and has already been permanently retired, do not restart it just for uninstall. Skip all live-cluster commands below. Use the retained issuance identity and authorized DNS-provider access to inspect and remove only its confirmed leftover challenge values, perform the DNS-check block below, then return to the caller. Unreachability alone does not establish retirement; unresolved source execution still blocks disposal.
+
+For the Certificate created by [Prepare an application certificate](#prepare-an-application-certificate), inspect its identity and active issuance before deleting only that selected Certificate:
+
+```bash
+set -euo pipefail
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get "certificate/$TLS_SECRET" -o yaml
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get certificaterequests,orders,challenges -o yaml
+```
+
+Confirm its `spec.secretName` and hostname match the retired consumer. Identify its CertificateRequests, Orders and Challenges through their owner references; note any presented TXT names/values before deletion. Leave unrelated objects alone. Keep cert-manager, the selected issuer/account, webhook and runtime credential available for Challenge finalizers.
+
+```bash
+kubectl --context "$KUBE_CONTEXT" -n "$NS" delete "certificate/$TLS_SECRET" --wait=true --timeout=10m
+kubectl --context "$KUBE_CONTEXT" -n "$NS" get certificaterequests,orders,challenges -o yaml
+```
+
+Check DNS for the selected hostname (also on the permanently retired-source path):
+
+```bash
+set -euo pipefail
+CERT_DNS_ZONE=$(dig "$TLS_HOST" SOA +noall +answer +authority | awk '$4 == "SOA" {print $1; exit}')
+test -n "$CERT_DNS_ZONE"
+CERT_DNS_SERVERS=$(dig +short "$CERT_DNS_ZONE" NS)
+test -n "$CERT_DNS_SERVERS"
+for server in $CERT_DNS_SERVERS; do
+  dig @"$server" "_acme-challenge.$TLS_HOST" TXT +norecurse +noall +comments +answer
+done
+for resolver in 1.1.1.1 8.8.8.8; do
+  dig @"$resolver" "_acme-challenge.$TLS_HOST" TXT +noall +comments +answer
+done
+```
+
+Certificate deletion alone does not establish dependent Challenge cleanup. Require its Challenges to have disappeared and successful authoritative/public DNS answers with none of their run-owned TXT values; preserve pre-existing or other consumers' values. For delegated challenge names, check their actual authoritative target too. If cleanup is stuck, inspect the affected Challenge and webhook logs, restore the required access and repeat these checks. Do not bypass finalizers. If provider cleanup failed, inspect the selected zone through its authorized provider interface and remove only the confirmed run-owned leftover record IDs/values, not an entire zone or a shared TXT RRset.
+
+The TLS Secret may survive Certificate deletion. Only when no other consumer needs it and its retention decision permits deletion:
+
+```bash
+kubectl --context "$KUBE_CONTEXT" -n "$NS" delete secret "$TLS_SECRET" --wait=true --timeout=2m
+```
+
+Return to the calling package's remaining namespace/data disposition, or [Remove the selected cluster](../README.md#remove-the-selected-cluster). The return checkpoint is completed application finalization (or established permanent source retirement), no relevant Challenges able to continue and no run-owned challenge TXT values. Do not remove service DNS now used by a replacement.
+
+No separate cert-manager/webhook uninstall is needed before VM disposal. Keep shared issuers, accounts, runtime credentials and cert-manager available to their remaining consumers. Retain the encrypted provider credential until its authorized lifetime ends.

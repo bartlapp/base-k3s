@@ -344,9 +344,44 @@ kubectl --context "$KUBE_CONTEXT" get events --all-namespaces --watch
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" -t "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; then journalctl -u k3s -f; else sudo -n journalctl -u k3s -f; fi'
 ```
 
+## Remove unused service DNS assignments
+
+Use this from the calling package's removal procedure with its selected hostname and the existing authorization for its service-DNS provider. It also applies to standalone packages and supplied clusters; Base VM metadata is not required. In an installation record, inspect `.dns.provider` and its `.providers` entry and reuse the retained binding. This is service routing, not the separate certificate-runtime credential. Do not create a provider binding or cleanup record just to remove DNS.
+
+Set `DNS_HOST` from the package's retained hostname, `DNS_ZONE` from the authorized zone and `DNS_TYPE`/`DNS_RETIRED_VALUE` from the exact assignment being retired. Repeat only for other selected assignments, such as a separate SSH hostname. Before changing anything, inspect the current authoritative and public answers:
+
+```bash
+set -euo pipefail
+: "${DNS_HOST:?Use the selected service hostname}"
+: "${DNS_ZONE:?Use its authorized DNS zone}"
+: "${DNS_TYPE:?Select the retired record type: A, AAAA or CNAME}"
+: "${DNS_RETIRED_VALUE:?Use the exact retired record value}"
+case "$DNS_TYPE" in A|AAAA|CNAME) ;; *) exit 1 ;; esac
+DNS_SERVERS=$(dig +short "$DNS_ZONE" NS)
+test -n "$DNS_SERVERS"
+for server in $DNS_SERVERS; do
+  dig @"$server" "$DNS_HOST" "$DNS_TYPE" +norecurse +noall +comments +answer
+done
+for resolver in 1.1.1.1 8.8.8.8; do
+  dig @"$resolver" "$DNS_HOST" "$DNS_TYPE" +noall +comments +answer
+done
+```
+
+Use the selected provider's native DNS console or record-management API with the existing service-DNS authorization; no browser login is required for API-based operation. For hosting.de, follow its [native zone-record update procedure](https://www.hosting.de/api/#updating-records-in-a-zone). Select the existing `DNS_ZONE`, then locate the exact `DNS_HOST`, `DNS_TYPE` and `DNS_RETIRED_VALUE` in its record details. Confirm this assignment belongs to the retired service and is no longer needed by its finalization or any surviving consumer. If ownership or current use is unclear, stop. A matching hostname alone does not authorize deletion.
+
+If the hostname now routes to a replacement, preserve its replacement values and TTL. If the retired value has already been replaced or removed, make no change. Otherwise remove only that retired value/record and submit the change through the provider's native console or API. For a multi-value RRset, keep its other values; do not delete the whole RRset unless every value is selected and authorized for removal. Do not delete the zone, unrelated records, challenge TXT values or provider credentials here.
+
+Repeat the DNS command block after the provider confirms the change. Require successful authoritative answers from every server, and public recursive answers, without the retired assignment and with any replacement/borrowed values intact. Cached recursive answers may persist for the previous TTL; allow them to expire and repeat rather than changing resolvers to evade the check. A DNS error or empty failed lookup is not absence.
+
+Return to the calling package's remaining cleanup with the selected retired assignments absent and surviving routes unchanged. For certificate retirement continue at [Remove application certificate](docs/k3s.md#remove-application-certificate); for authorized infrastructure disposal continue at [Remove the selected cluster](#remove-the-selected-cluster).
+
 ## Remove the selected cluster
 
-Removal destroys the selected VM's node-local application data. Complete application removal or confirm source retirement, settle backup/data retention and remove service DNS first. Do not restart a retired source just to uninstall it. Verify managed ownership, native identity and absence of other consumers using the provider's procedure; retain records until resource absence is established.
+Removal destroys the selected VM's node-local application data. Complete the owning package's removal procedure ([Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md#removal), [Forgejo](https://github.com/bartlapp/bartl-forgejo/blob/main/README.md#remove-the-release), [Paperless](https://github.com/bartlapp/bartl-paperless/blob/main/README.md#remove-the-release) or [Restic](https://github.com/bartlapp/bartl-restic/blob/main/README.md#supported-uninstall)), or confirm source retirement. Keep controllers and any backup/DNS access needed by finalization available until that procedure completes. Do not restart a retired source just to uninstall it. Settle backup/data retention and complete [selected service-DNS cleanup](#remove-unused-service-dns-assignments), preserving assignments now serving a replacement.
+
+Before removing the VM or its addresses, complete [application certificate cleanup](docs/k3s.md#remove-application-certificate) for its retired certificate consumers. Return here only after the relevant Challenges have finalized (or their source is permanently retired) and their TXT values are absent at the authoritative servers and through public recursion. Keep cert-manager, the DNS webhook, issuer/account and runtime credentials available until cleanup completes on a live cluster. A cluster being destroyed needs no separate cert-manager/webhook uninstall. Shared encrypted DNS credentials and backup history are not cluster-local resources and are not deleted by this procedure.
+
+Then verify managed ownership, native identity and absence of other consumers using the provider's procedure; retain records until resource absence is established.
 
 From the prepared cluster directory, inspect the recorded provider type without entering machine scope or assuming a default provider:
 
