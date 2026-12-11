@@ -61,7 +61,7 @@ assert.match(common, /sudo -n cat \/etc\/rancher\/k3s\/k3s\.yaml/);
 assert.match(common, /observed\.api\.endpoint/);
 const firstAccess = common.slice(common.indexOf('## Enable workstation access'), common.indexOf('## Install certificate management'));
 assert.match(firstAccess, /export KUBECONFIG="\$RETAINED_KUBECONFIG"/,
-  'Legacy bootstrap must explicitly select new retained access even in a mixed-profile installation');
+  'Bootstrap must explicitly select first access even when other clusters have public access');
 assert.match(firstAccess, /> "\$RETAINED_KUBECONFIG\.new"/,
   'First-access credentials must not overwrite the generated public working config');
 assert.match(firstAccess, /ACCESS_CLUSTER_DIRECTORY="\$WORK_DIR\/clusters\/\$CLUSTER_ID"/,

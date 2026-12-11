@@ -236,11 +236,11 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal((await config(one.KUBECONFIG))['current-context'], '__base_access_disabled__');
   const failureCases = [
     ['malformed inventory', async () => fs.writeFile(path.join(installation, 'installation.yaml'), '[broken')],
-    ['removed public profile', async () => { delete record.clusters.a.kubeconfig.access;
-      record.clusters.a.kubeconfig.profile = 'deleted-access.yaml'; await writeRecord(); }],
-    ['removed complete kubeconfig pass reference', async () => { delete record.clusters.a.kubeconfig.access; await writeRecord(); }],
-    ['removed complete kubeconfig file reference', async () => { delete record.clusters.a.kubeconfig.access;
-      record.clusters.a.kubeconfig.credential = { file: '/protected/deleted-kubeconfig' }; await writeRecord(); }],
+    ['unknown kubeconfig field', async () => {
+      record.clusters.a.kubeconfig.unexpected = true; await writeRecord(); }],
+    ['missing inline access', async () => { delete record.clusters.a.kubeconfig.access; await writeRecord(); }],
+    ['unexpected credential file', async () => {
+      record.clusters.a.kubeconfig.credential.file = '/protected/credential'; await writeRecord(); }],
     ['missing ExecCredential reference', async () => { delete record.clusters.a.kubeconfig.credential; await writeRecord(); }],
     ['embedded token', async () => { record.clusters.a.kubeconfig.access.token = 'FORBIDDEN-EMBEDDED-TOKEN'; await writeRecord(); }],
     ['embedded key', async () => { record.clusters.a.kubeconfig.access['client-key-data'] = 'FORBIDDEN-EMBEDDED-KEY'; await writeRecord(); }],
@@ -378,7 +378,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   await writeRecord();
   await first.run('direnv reload; eval "$(direnv export bash)"');
   assert.doesNotMatch(command('env', [`BARTL_SSH_CONFIG=${path.join(installation, 'ssh.config')}`, 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']),
-    /hostname 192.0.2.10/, 'removing inventory bindings cannot revive generated SSH aliases as legacy access');
+    /hostname 192.0.2.10/, 'removing inventory bindings clears generated SSH aliases');
   record.sshAccess = savedSSH;
   record.sshAccess.endpoints.guest.aliases = 'c1n1';
   await writeRecord();

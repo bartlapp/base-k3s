@@ -170,16 +170,17 @@ try {
   assert.notEqual(spawnSync('direnv', ['exec', wrongCluster, 'env'], { env: environment, encoding: 'utf8' }).status, 0);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(installation, 'installation.yaml'), 'utf8')), record);
   for (const fields of [
-    { profile: 'deleted-access.yaml', credential: { passEntry: 'deleted/exec' } },
-    { credential: { passEntry: 'deleted/kubeconfig' } },
-    { credential: { file: '/protected/deleted-kubeconfig' } },
+    { unexpected: true },
+    { credential: { passEntry: 'clusters/a/exec' } },
+    { credential: { file: '/protected/credential' } },
+    { credential: { environment: 'ACCESS_CREDENTIAL' } },
   ]) {
     const invalid = structuredClone(record);
     Object.assign(invalid.clusters.a.kubeconfig, fields);
     await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(invalid));
     const refused = JSON.parse(command('direnv', ['exec', a, process.execPath, '-e',
       'console.log(JSON.stringify(process.env))'], a));
-    assert.equal(refused.KUBE_CONTEXT, undefined, 'removed formats cannot select supplied native access');
+    assert.equal(refused.KUBE_CONTEXT, undefined, 'invalid access records cannot select supplied native access');
     assert.equal(refused.PASSWORD_STORE_DIR, '/dev/null');
     assert.notEqual(refused.KUBECONFIG, nativeFile);
     assert.deepEqual(JSON.parse(await fs.readFile(refused.KUBECONFIG, 'utf8')).contexts, []);

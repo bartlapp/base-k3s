@@ -26,11 +26,11 @@ const yaml = file => {
 try {
   const bootstrapGuard = docs.split('## Enable workstation access\n')[1].match(/```bash\n([^\n]+)/)[1];
   for (const kubeconfig of [{ context: 'fixture' }, {}, { context: 'fixture', access: {} },
-    { context: 'fixture', credential: { passEntry: 'issued/exec' } }, { context: 'fixture', profile: 'removed.yaml' }]) {
+    { context: 'fixture', credential: { passEntry: 'issued/exec' } }, { context: 'fixture', unexpected: true }]) {
     writeFileSync(values, JSON.stringify({ clusters: { 'cluster-1': { kubeconfig } } }));
     const result = run(bootstrapGuard);
     assert.equal(result.status === 0, Object.keys(kubeconfig).length === 1 && kubeconfig.context === 'fixture',
-      'first access accepts context-only input, never already issued or removed retained formats');
+      'first access requires a context-only record');
   }
   for (const provider of ['hostingde']) {
     const record = { tls: { 'cluster-1': { cluster: 'cluster-1',
