@@ -201,44 +201,51 @@ A supplied native file must already have a selected context and server; the load
 
 ### Retain first or existing native access
 
-Use this immediately after [first workstation access](docs/k3s.md#enable-workstation-access) for a new two-store installation. Start in the prepared cluster directory with the current Base `.envrc` installed at the installation root. Initialize the caller's shell token above and prepare/select the approved encrypted sibling store through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#select-the-operating-identity) before inserting anything. Verify its existing recipients against the intended access grant; this procedure does not initialize a store, change recipients or rotate credentials. Use the first-access native kubeconfig containing a token or embedded client certificate/key. An independently supplied native file remains usable directly without this step.
+Use this after [first workstation access](docs/k3s.md#enable-workstation-access) or the Operator manual's [supplied-cluster handoff](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#use-supplied-cluster-access) for a new two-store installation. Use the prepared workstation and start in the prepared cluster directory with the current Base `.envrc` installed at the installation root. Prepare/select the approved encrypted sibling store through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#select-the-operating-identity) before inserting anything. Keep the workstation's existing `BARTL_SHELL_SESSION`; access conversion does not initialize or reset it. Verify the store's existing recipients against the intended access grant; this procedure does not initialize a store, change recipients or rotate credentials. Use the protected working kubeconfig containing a token or certificate/key; native flattening embeds referenced CA/certificate/key files. Unsupported plugin-only authentication, impersonation, proxy and TLS overrides stop before inserting credentials or changing the record. Request supported access from the administrator; there is no plugin adapter. A complete independently supplied native kubeconfig remains an alternative without `pass`.
 
 ```bash
 set +x
 set -euo pipefail
 umask 077
-# Choose these once; SOURCE_KUBECONFIG must be the retained original, not the terminal's generated KUBECONFIG.
+# SOURCE_KUBECONFIG is the protected working copy, never the terminal's generated KUBECONFIG or the supplied original.
 SOURCE_KUBECONFIG="$CLUSTER_WORK_DIR/kubeconfig"
 export EXEC_ENTRY="clusters/$CLUSTER_ID/exec-credential"
 test "$PASSWORD_STORE_DIR" != /dev/null
 test ! -e "$PASSWORD_STORE_DIR/$EXEC_ENTRY.gpg"
 API_ENDPOINT=$(yq -er '.clusters[strenv(CLUSTER_ID)].observed.api.endpoint' "$VALUES")
 
+# Validate all retained semantics before storing anything. Only public data leaves this pipe.
+export PUBLIC_ACCESS
+PUBLIC_ACCESS=$(kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$KUBE_CONTEXT" \
+  config view --raw --flatten --minify -o json |
+  jq -ce --arg endpoint "$API_ENDPOINT" '
+    . as $config | .clusters[0].cluster as $cluster | .users[0].user as $user |
+    select($cluster.server == $endpoint and ($endpoint | startswith("https://"))) |
+    select(($cluster | keys - ["server","certificate-authority-data"] | length) == 0) |
+    select($cluster["certificate-authority-data"] | type == "string" and length > 0) |
+    select(($user | keys - ["token","client-certificate-data","client-key-data"] | length) == 0) |
+    select(($user | has("client-certificate-data")) == ($user | has("client-key-data"))) |
+    select(($user.token | type == "string" and length > 0) or
+      (($user["client-certificate-data"] | type == "string" and length > 0) and
+       ($user["client-key-data"] | type == "string" and length > 0))) |
+    {certificateAuthorityData:$cluster["certificate-authority-data"],interactiveMode:"Never"} +
+    (if $config.contexts[0].context.namespace then
+      {namespace:$config.contexts[0].context.namespace} else {} end)')
+
 # Secret values flow only from the retained input through this pipe into pass.
 kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$KUBE_CONTEXT" \
-  config view --raw --minify -o json |
+  config view --raw --flatten --minify -o json |
   jq -ce '
     .users[0].user |
-    if (.token | type == "string" and length > 0) then {token:.token}
-    elif (.["client-certificate-data"] | type == "string" and length > 0) and
-         (.["client-key-data"] | type == "string" and length > 0)
-    then {clientCertificateData:(.["client-certificate-data"] | @base64d),
-          clientKeyData:(.["client-key-data"] | @base64d)}
-    else error("Expected retained token or embedded client certificate/key") end |
+    (if (.token | type == "string" and length > 0) then {token:.token} else {} end) +
+    (if (.["client-certificate-data"] | type == "string" and length > 0) and
+        (.["client-key-data"] | type == "string" and length > 0)
+     then {clientCertificateData:(.["client-certificate-data"] | @base64d),
+           clientKeyData:(.["client-key-data"] | @base64d)} else {} end) |
     {apiVersion:"client.authentication.k8s.io/v1",kind:"ExecCredential",status:.}' |
   pass insert --multiline "$EXEC_ENTRY"
 
 # Retain public CA/namespace choices directly in the authoritative record.
-export PUBLIC_ACCESS
-PUBLIC_ACCESS=$(kubectl --kubeconfig "$SOURCE_KUBECONFIG" --context "$KUBE_CONTEXT" \
-  config view --raw --minify -o json |
-  jq -ce --arg endpoint "$API_ENDPOINT" '
-    . as $config | .clusters[0].cluster as $cluster |
-    select($cluster.server == $endpoint and
-      ($cluster["certificate-authority-data"] | type == "string" and length > 0)) |
-    {certificateAuthorityData:$cluster["certificate-authority-data"],interactiveMode:"Never"} +
-    (if $config.contexts[0].context.namespace then
-      {namespace:$config.contexts[0].context.namespace} else {} end)')
 yq -i '
   .clusters[strenv(CLUSTER_ID)].kubeconfig.access = (strenv(PUBLIC_ACCESS) | from_json) |
   .clusters[strenv(CLUSTER_ID)].kubeconfig.credential = {"passEntry":strenv(EXEC_ENTRY)}
@@ -342,12 +349,14 @@ Removal destroys the selected VM's node-local application data. Complete applica
 From the prepared cluster directory, inspect the recorded provider type without entering machine scope or assuming a default provider:
 
 ```bash
+yq -e '.clusters[strenv(CLUSTER_ID)] |
+  .management == "self-managed" and .ownership == "managed"' "$VALUES" >/dev/null || exit 1
 yq '.clusters[strenv(CLUSTER_ID)].nodes | keys' "$VALUES"
 yq '.vms | map_values(.provider)' "$VALUES"
 yq '.providers | map_values(.type)' "$VALUES"
 ```
 
-Continue only with the procedure matching that recorded type:
+Access-only `management: external` targets have no Base infrastructure to remove. The external administrator owns that operation; do not enter either provider procedure. Otherwise continue only with the procedure matching the recorded type:
 
 - `hetzner`: [Remove the selected cluster at Hetzner](docs/hetzner.md#remove-the-selected-cluster).
 - `proxmox`: [Proxmox removal](docs/proxmox.md#remove-the-selected-cluster).

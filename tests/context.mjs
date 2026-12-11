@@ -54,7 +54,8 @@ const record = {
   clusters: {
     h: { management: 'self-managed', ownership: 'managed', nodes: { h: { role: 'server' } }, configuration: { distribution: 'k3s' }, kubeconfig: { context: 'retained-hetzner' },
       observed: { firewalls: { admin: { type: 'hetzner', provider: 'hetzner', ownership: 'managed', id: 104 } } } },
-    a: { management: 'self-managed', ownership: 'external', nodes: { a: { role: 'server' } }, configuration: { distribution: 'k3s' }, kubeconfig: { context: 'external-k3s' } },
+    a: { management: 'external', ownership: 'external', kubeconfig: { context: 'external-k3s' },
+      observed: { api: { endpoint: 'https://supplied.example.invalid:6443' } } },
     p: { management: 'self-managed', ownership: 'managed', nodes: { p: { role: 'server' } }, configuration: { distribution: 'k3s' }, kubeconfig: { context: 'retained-proxmox' } },
     desired: { management: 'self-managed', ownership: 'managed', nodes: { desired: { role: 'server' } }, configuration: { distribution: 'k3s' }, kubeconfig: { context: 'desired-proxmox' } },
     multi: { management: 'self-managed', ownership: 'managed', nodes: { p: { role: 'server' }, desired: { role: 'agent' } }, configuration: { distribution: 'k3s' }, kubeconfig: { context: 'multi-proxmox' } },

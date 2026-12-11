@@ -214,7 +214,9 @@ try {
   const beforeDNS = structuredClone(retained);
   for (const [source, dnsSection] of dnsSources) {
     const dnsBlocks = [...dnsSection.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
-    assert.equal(dnsBlocks.length, 3, `${source}: registration, retention and retrieval`);
+    assert.equal(dnsBlocks.length, source === 'Journey' ? 2 : 3,
+      `${source}: registration/retention and independent retrieval`);
+    const retrievalScript = dnsBlocks.at(-1);
     const store = join(temporary, `${source}-protected-store`);
     mkdirSync(store);
     env.PASSWORD_STORE_DIR = store;
@@ -224,6 +226,7 @@ try {
     env.DNS_ZONE = 'example.invalid';
     env.DNS_PASS_ENTRY = 'clusters/cluster-1/hostingde-dns01';
     env.EXPECTED_RUNTIME_KEY = env.HOSTINGDE_API_KEY;
+    env.SUPPLIED_RUNTIME_KEY = env.EXPECTED_RUNTIME_KEY;
     env.PASS_LOG = join(temporary, `${source}-pass.log`);
     writeFileSync(env.PASS_LOG, '');
     env.WORK_DIR = join(temporary, 'installation');
@@ -245,9 +248,10 @@ try {
     }\n`;
     // Journey reads the supplied key interactively; feed only this synthetic input.
     const registerScript = source === 'Journey'
-      ? `{ ${dnsBlocks[0]}\n} < <(printf '%s\\n' "$EXPECTED_RUNTIME_KEY")`
+      ? `{ ${dnsBlocks[0]}\n} < <(printf '%s\\n' "$SUPPLIED_RUNTIME_KEY")`
       : dnsBlocks[0];
-    const registeredDNS = run(mockPass + registerScript + '\n' + dnsBlocks[1]);
+    const retentionScript = source === 'Journey' ? registerScript : dnsBlocks[1];
+    const registeredDNS = run(mockPass + registerScript + (source === 'Journey' ? '' : '\n' + retentionScript));
     assert.equal(registeredDNS.status, 0, `${source}: ${registeredDNS.stderr}`);
     retained = yaml(values);
     const canonical = { type: 'hostingde', scope: { zone: env.DNS_ZONE }, credentials: { passEntry: env.DNS_PASS_ENTRY } };
@@ -256,15 +260,35 @@ try {
     assert.equal(retained.dns.provider, 'service-dns', 'operator DNS selection remains unchanged');
     const encryptedEntry = join(store, `${env.DNS_PASS_ENTRY}.gpg`);
     assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
-    assert.equal(run(mockPass + dnsBlocks[1]).status, 0, `${source}: identical supplied bytes can be checked again`);
+    const registeredBeforeReplay = readFileSync(values, 'utf8');
+    assert.equal(run(mockPass + retentionScript).status === 0, source !== 'Journey',
+      `${source}: standalone retention checks identical bytes; whole creation refuses an existing binding`);
+    assert.equal(readFileSync(values, 'utf8'), registeredBeforeReplay);
     env.HOSTINGDE_API_KEY = 'different-synthetic-value';
-    assert.notEqual(run(mockPass + dnsBlocks[1]).status, 0, `${source}: a different key cannot overwrite the retained one`);
+    env.SUPPLIED_RUNTIME_KEY = env.HOSTINGDE_API_KEY;
+    assert.notEqual(run(mockPass + retentionScript).status, 0,
+      `${source}: a different key cannot overwrite the retained one`);
+    if (source === 'Journey') {
+      // Exercise the combined procedure's actual existing-entry comparison, not
+      // only its earlier refusal of an existing provider binding.
+      const unregistered = structuredClone(retained);
+      delete unregistered.providers[env.DNS_PROVIDER_ENTRY];
+      writeFileSync(values, JSON.stringify(unregistered));
+      assert.notEqual(run(mockPass + registerScript).status, 0,
+        'Journey: a new binding cannot replace different encrypted bytes');
+      assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
+      writeFileSync(values, JSON.stringify(unregistered));
+      env.SUPPLIED_RUNTIME_KEY = env.EXPECTED_RUNTIME_KEY;
+      assert.equal(run(mockPass + registerScript).status, 0,
+        'Journey: a new binding may retain the already-identical encrypted entry');
+      writeFileSync(values, registeredBeforeReplay);
+    }
     assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
     delete env.HOSTINGDE_API_KEY; // Fresh-shell retrieval must not depend on supplied bytes.
     const registeredRecord = readFileSync(values, 'utf8');
     for (const cluster of ['cluster-1', 'cluster-2', 'cluster-3', 'cluster-1']) {
       env.CLUSTER_ID = cluster;
-      const resumed = run(mockPass + dnsBlocks[2] + `
+      const resumed = run(mockPass + retrievalScript + `
         bash -c 'test "$HOSTINGDE_API_KEY" = "$EXPECTED_RUNTIME_KEY"
           test "$HOSTINGDE_API_KEY" != "$HOSTINGDE_OPERATOR_API_KEY"
           printf %s "$HOSTINGDE_API_KEY" > "$CLUSTER_WORK_DIR/$CLUSTER_ID-runtime-key"'`);
@@ -277,14 +301,21 @@ try {
     assert.ok(readFileSync(env.PASS_LOG, 'utf8').trim().split('\n').every(line => line.endsWith(env.DNS_PASS_ENTRY)),
       'operator credential is never read or propagated');
     env.DNS_ZONE = 'different.invalid';
-    assert.notEqual(run(mockPass + dnsBlocks[2]).status, 0, `${source}: wrong zone rejected`);
+    assert.notEqual(run(mockPass + retrievalScript).status, 0, `${source}: wrong zone rejected`);
     env.DNS_ZONE = 'example.invalid';
-    env.PASSWORD_STORE_DIR = join(temporary, 'wrong-store');
-    assert.notEqual(run(mockPass + dnsBlocks[2]).status, 0, `${source}: wrong store rejected`);
+    env.PASSWORD_STORE_DIR = join(temporary, `${source}-wrong-store`);
+    const wrongStoreEntry = join(env.PASSWORD_STORE_DIR, `${env.DNS_PASS_ENTRY}.gpg`);
+    mkdirSync(join(env.PASSWORD_STORE_DIR, env.DNS_PASS_ENTRY, '..'), { recursive: true });
+    writeFileSync(wrongStoreEntry, env.EXPECTED_RUNTIME_KEY);
+    const logBeforeWrongStore = readFileSync(env.PASS_LOG, 'utf8');
+    assert.notEqual(run(mockPass + retrievalScript).status, 0,
+      `${source}: wrong store rejected even with the same entry path and bytes`);
+    assert.equal(readFileSync(env.PASS_LOG, 'utf8'), logBeforeWrongStore,
+      `${source}: inventory/store mismatch stops before credential retrieval`);
     env.PASSWORD_STORE_DIR = store;
     retained.providers[env.DNS_PROVIDER_ENTRY].type = 'hetzner';
     writeFileSync(values, JSON.stringify(retained));
-    assert.notEqual(run(mockPass + dnsBlocks[2]).status, 0, `${source}: wrong provider type rejected`);
+    assert.notEqual(run(mockPass + retrievalScript).status, 0, `${source}: wrong provider type rejected`);
     writeFileSync(values, registeredRecord);
     assert.notEqual(run(mockPass + registerScript).status, 0, `${source}: existing registration cannot be overwritten`);
   }
@@ -328,6 +359,59 @@ try {
   assert.equal(readFileSync(join(store, 'clusters/cluster-1/exec-credential.gpg'), 'utf8'), retainedExec);
   assert.equal(readFileSync(join(base, 'kubeconfig'), 'utf8'), firstNativeAccess,
     'native config view and retention never modify the original first-access input');
+  const nativeCases = [
+    ['certificate', input => {
+      input.users[0].user = { 'client-certificate-data': Buffer.from('synthetic-client-certificate').toString('base64'),
+        'client-key-data': Buffer.from('synthetic-client-key').toString('base64') };
+    }, true],
+    ['token-and-certificate', input => {
+      input.users[0].user['client-certificate-data'] = Buffer.from('synthetic-client-certificate').toString('base64');
+      input.users[0].user['client-key-data'] = Buffer.from('synthetic-client-key').toString('base64');
+    }, true],
+    ['partial-certificate', input => {
+      input.users[0].user['client-certificate-data'] = Buffer.from('synthetic-client-certificate').toString('base64');
+    }, false],
+    ['exec', input => { input.users[0].user.exec = { apiVersion: 'client.authentication.k8s.io/v1',
+      command: 'false', interactiveMode: 'Never' }; }, false],
+    ['auth-provider', input => { input.users[0].user['auth-provider'] = { name: 'oidc' }; }, false],
+    ['token-file', input => { input.users[0].user.tokenFile = '/protected/token'; }, false],
+    ['impersonation', input => { input.users[0].user.as = 'someone'; }, false],
+    ['proxy', input => { input.clusters[0].cluster['proxy-url'] = 'http://proxy.invalid'; }, false],
+    ['tls-name', input => { input.clusters[0].cluster['tls-server-name'] = 'different.invalid'; }, false],
+    ['insecure', input => { input.clusters[0].cluster['insecure-skip-tls-verify'] = true; }, false],
+    ['wrong-endpoint', input => { input.clusters[0].cluster.server = 'https://other.invalid'; }, false],
+  ];
+  for (const [label, change, accepted] of nativeCases) {
+    env.CLUSTER_ID = `supplied-${label}`;
+    retained.clusters[env.CLUSTER_ID] = { management: 'external', ownership: 'external',
+      kubeconfig: { context: env.KUBE_CONTEXT }, observed: { api: { endpoint: 'https://192.0.2.10:6443' } } };
+    const input = JSON.parse(firstNativeAccess); change(input);
+    writeFileSync(join(base, 'kubeconfig'), JSON.stringify(input));
+    writeFileSync(values, JSON.stringify(retained));
+    const unchanged = readFileSync(values, 'utf8');
+    const produced = run(mockPass + 'direnv() { :; }\n' + firstAccessProducer);
+    assert.equal(produced.status === 0, accepted, `${label}: ${produced.stderr}`);
+    const entry = join(store, `clusters/${env.CLUSTER_ID}/exec-credential.gpg`);
+    if (accepted) {
+      assert.deepEqual(JSON.parse(readFileSync(entry, 'utf8')).status,
+        { ...(input.users[0].user.token ? { token: input.users[0].user.token } : {}),
+          clientCertificateData: 'synthetic-client-certificate', clientKeyData: 'synthetic-client-key' });
+      assert.deepEqual(yaml(values).clusters[env.CLUSTER_ID].kubeconfig.access,
+        { certificateAuthorityData: 'Zml4dHVyZQ==', interactiveMode: 'Never', namespace: 'fixture' });
+      const withAccess = yaml(values);
+      delete withAccess.clusters[env.CLUSTER_ID];
+      const before = JSON.parse(unchanged);
+      delete before.clusters[env.CLUSTER_ID];
+      assert.deepEqual(withAccess, before, 'retention preserves every unrelated record entry');
+    } else {
+      assert.equal(readFileSync(values, 'utf8'), unchanged, `${label}: record unchanged`);
+      assert.equal(existsSync(entry), false, `${label}: no credential was inserted`);
+    }
+    assert.deepEqual(JSON.parse(readFileSync(join(base, 'kubeconfig'), 'utf8')), input,
+      `${label}: native protected input is never rewritten by retention`);
+  }
+  env.CLUSTER_ID = 'cluster-1';
+  writeFileSync(join(base, 'kubeconfig'), firstNativeAccess);
   const projectionRoot = join(temporary, 'public-projection');
   mkdirSync(projectionRoot);
   mkdirSync(join(projectionRoot, '.git'));

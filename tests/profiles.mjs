@@ -203,11 +203,16 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   });
   api.listen(0, '127.0.0.1');
   await once(api, 'listening');
+  const resourceManagedA = structuredClone(record.clusters.a);
+  record.clusters.a = { management: 'external', ownership: 'external',
+    kubeconfig: record.clusters.a.kubeconfig, observed: record.clusters.a.observed };
   record.clusters.a.observed.api.endpoint = `https://127.0.0.1:${api.address().port}`;
   await writeRecord();
   await first.run('direnv reload');
   const authenticated = await first.run('kubectx sample-production-a >/dev/null; kubens -f selected >/dev/null; kubectl get --raw=/version >/dev/null && helm list -o json >/dev/null; export AUTH_RESULT=$?');
   assert.equal(authenticated.AUTH_RESULT, '0', first.diagnostics());
+  assert.equal(record.clusters.a.nodes, undefined, 'access-only day-2 authentication has no VM topology');
+  assert.equal(authenticated.HCLOUD_TOKEN, undefined, 'externally administered access needs no provider credential');
   assert.ok(requests.some(request => request.url === '/version'), 'real kubectl reaches only the synthetic selected API');
   assert.ok(requests.some(request => request.url.startsWith('/api/v1/namespaces/selected/secrets')), 'Helm follows selected context and namespace, not inherited targets/SQL driver');
   for (const request of requests) {
@@ -218,6 +223,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   const providerState = await first.run('export PROVIDER_CONFIG_RESULT="$(hcloud --quiet=false config get config)"; export PROVIDER_TOKEN_RESULT="$(hcloud --quiet=false config get token --allow-sensitive)"');
   assert.equal(providerState.PROVIDER_CONFIG_RESULT, '/dev/null');
   assert.equal(providerState.PROVIDER_TOKEN_RESULT, '', 'no personal provider token/config fallback');
+  record.clusters.a = resourceManagedA;
   await resetAccess();
   await first.run('direnv reload');
   requests.length = 0;
