@@ -83,7 +83,7 @@ Require K3s to be active. The block returns to the workstation automatically. On
 On the workstation, retrieve the new cluster's first-access kubeconfig. It grants cluster-admin access; keep it private. For a two-store installation this is a temporary bootstrap input, retained only until encrypted native exec access below works; the standalone supplied-kubeconfig path can retain it independently. Never write secret-bearing configuration into the generated terminal `KUBECONFIG`. The file becomes usable only after configuration succeeds:
 
 ```bash
-yq -e '.clusters[strenv(CLUSTER_ID)].kubeconfig | select(.profile == null) | select(.access == null)' "$VALUES" >/dev/null
+yq -e '.clusters[strenv(CLUSTER_ID)].kubeconfig | select(has("context") and (length == 1))' "$VALUES" >/dev/null
 RETAINED_KUBECONFIG="$CLUSTER_WORK_DIR/kubeconfig"
 mkdir -p "$(dirname "$RETAINED_KUBECONFIG")"
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; then cat /etc/rancher/k3s/k3s.yaml; else sudo -n cat /etc/rancher/k3s/k3s.yaml; fi' > "$RETAINED_KUBECONFIG.new"

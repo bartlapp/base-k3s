@@ -12,6 +12,7 @@ const environment = { ...process.env, DIRENV_CONFIG: path.join(temporary, 'confi
 for (const key of Object.keys(environment)) {
   if (key.startsWith('DIRENV_') && key !== 'DIRENV_CONFIG') delete environment[key];
 }
+delete environment.BARTL_SHELL_SESSION;
 const machineFields = ['VM_ID', 'VM_NAME', 'PROVIDER', 'ID', 'IPV4_ID', 'IPV6_ID', 'FIREWALL_ID', 'LOCATION', 'SERVER_TYPE',
   'PVE_NODE', 'PVE_SSH_HOST', 'PVE_SSH_CONFIG', 'VMID'];
 for (const key of [...machineFields, 'WORK_DIR', 'CLUSTER_ID', 'DEPLOYMENT']) delete environment[key];
@@ -126,6 +127,21 @@ try {
   enter(proxmoxBase);
   enter(h); noMachine(); assert.equal(environment.KUBE_CONTEXT, 'retained-hetzner');
   enter(a); noMachine(); assert.equal(environment.KUBE_CONTEXT, 'external-k3s');
+  const nativeFile = path.join(a, 'base/kubeconfig');
+  await assert.rejects(fs.access(nativeFile), 'pre-bootstrap activation does not invent cluster access');
+  assert.equal(environment.KUBECONFIG, nativeFile);
+  await fs.mkdir(path.dirname(nativeFile), { recursive: true });
+  const supplied = JSON.stringify({ apiVersion: 'v1', kind: 'Config',
+    clusters: [{ name: 'supplied', cluster: { server: 'https://supplied.example.invalid:6443' } }],
+    contexts: [{ name: 'external-k3s', context: { cluster: 'supplied', user: 'supplied' } }],
+    users: [{ name: 'supplied', user: { token: 'SYNTHETIC-SUPPLIED-ONLY' } }],
+    'current-context': 'external-k3s' });
+  await fs.writeFile(nativeFile, supplied, { mode: 0o600 });
+  assert.equal(command('kubectl', ['config', 'current-context'], a).trim(), 'external-k3s');
+  enter(installation);
+  enter(a);
+  assert.equal(environment.KUBECONFIG, nativeFile, 'resumption selects the same supplied native file');
+  assert.equal(await fs.readFile(nativeFile, 'utf8'), supplied, 'activation never rewrites supplied access');
   enter(application); noMachine();
   assert.equal(environment.INSTANCE, 'restic');
   assert.equal(environment.NS, 'backup');
@@ -153,6 +169,22 @@ try {
   await selector(wrongCluster, 'source_env ../../.envrc\nload_deployment restic\n');
   assert.notEqual(spawnSync('direnv', ['exec', wrongCluster, 'env'], { env: environment, encoding: 'utf8' }).status, 0);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(installation, 'installation.yaml'), 'utf8')), record);
+  for (const fields of [
+    { profile: 'deleted-access.yaml', credential: { passEntry: 'deleted/exec' } },
+    { credential: { passEntry: 'deleted/kubeconfig' } },
+    { credential: { file: '/protected/deleted-kubeconfig' } },
+  ]) {
+    const invalid = structuredClone(record);
+    Object.assign(invalid.clusters.a.kubeconfig, fields);
+    await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(invalid));
+    const refused = JSON.parse(command('direnv', ['exec', a, process.execPath, '-e',
+      'console.log(JSON.stringify(process.env))'], a));
+    assert.equal(refused.KUBE_CONTEXT, undefined, 'removed formats cannot select supplied native access');
+    assert.equal(refused.PASSWORD_STORE_DIR, '/dev/null');
+    assert.notEqual(refused.KUBECONFIG, nativeFile);
+    assert.deepEqual(JSON.parse(await fs.readFile(refused.KUBECONFIG, 'utf8')).contexts, []);
+    assert.equal(await fs.readFile(nativeFile, 'utf8'), supplied);
+  }
   console.log('PASS: real direnv Hetzner/Proxmox/cluster/application transitions, desired versus observed VM IDs, external K3s, stale-field clearing, prior environment restoration, wrong-provider/multinode/cluster refusal and unchanged inventory.');
 } finally {
   await fs.rm(temporary, { recursive: true, force: true });

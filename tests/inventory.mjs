@@ -24,6 +24,14 @@ const yaml = file => {
   return JSON.parse(result.stdout);
 };
 try {
+  const bootstrapGuard = docs.split('## Enable workstation access\n')[1].match(/```bash\n([^\n]+)/)[1];
+  for (const kubeconfig of [{ context: 'fixture' }, {}, { context: 'fixture', access: {} },
+    { context: 'fixture', credential: { passEntry: 'issued/exec' } }, { context: 'fixture', profile: 'removed.yaml' }]) {
+    writeFileSync(values, JSON.stringify({ clusters: { 'cluster-1': { kubeconfig } } }));
+    const result = run(bootstrapGuard);
+    assert.equal(result.status === 0, Object.keys(kubeconfig).length === 1 && kubeconfig.context === 'fixture',
+      'first access accepts context-only input, never already issued or removed retained formats');
+  }
   for (const provider of ['hostingde']) {
     const record = { tls: { 'cluster-1': { cluster: 'cluster-1',
       issuer: { name: 'issuer', server: 'https://acme.example/directory', email: 'admin@example.org', accountSecret: 'account', dnsZones: ['example.org'] },
@@ -296,18 +304,30 @@ try {
   const firstAccessSection = readme.split('### Retain first or existing native access\n')[1].split('\n### ')[0];
   const firstAccessProducer = [...firstAccessSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
   env.CLUSTER_WORK_DIR = base;
-  retained.clusters['cluster-1'].kubeconfig.credential = { file: '/independently-retained/legacy-kubeconfig' };
   retained.clusters['cluster-1'].observed = { api: { endpoint: 'https://192.0.2.10:6443' } };
-  env.SYNTHETIC_KUBECONFIG = JSON.stringify({ clusters: [{ cluster: { server: 'https://192.0.2.10:6443', 'certificate-authority-data': 'Zml4dHVyZQ==' } }],
-    contexts: [{ context: { namespace: 'fixture' } }], users: [{ user: { token: 'synthetic-first-access-token' } }] });
+  env.KUBE_CONTEXT = retained.clusters['cluster-1'].kubeconfig.context;
+  const firstNativeAccess = JSON.stringify({ apiVersion: 'v1', kind: 'Config',
+    clusters: [{ name: 'native', cluster: { server: 'https://192.0.2.10:6443', 'certificate-authority-data': 'Zml4dHVyZQ==' } }],
+    contexts: [{ name: env.KUBE_CONTEXT, context: { cluster: 'native', user: 'native', namespace: 'fixture' } }],
+    users: [{ name: 'native', user: { token: 'synthetic-first-access-token' } }],
+    'current-context': env.KUBE_CONTEXT });
+  writeFileSync(join(base, 'kubeconfig'), firstNativeAccess, { mode: 0o600 });
   writeFileSync(values, JSON.stringify(retained));
-  const firstAccessResult = run(mockPass + 'kubectl() { printf %s "$SYNTHETIC_KUBECONFIG"; }\ndirenv() { :; }\n' + firstAccessProducer);
+  const firstAccessResult = run(mockPass + 'direnv() { :; }\n' + firstAccessProducer);
   assert.equal(firstAccessResult.status, 0, firstAccessResult.stderr);
   const accessRecord = yaml(values).clusters['cluster-1'].kubeconfig;
   assert.deepEqual(accessRecord.credential, { passEntry: 'clusters/cluster-1/exec-credential' },
-    'inline access replaces the old reference rather than making an invalid mixed credentialRef');
+    'first native access retains only the encrypted ExecCredential reference');
   assert.deepEqual(accessRecord.access, { certificateAuthorityData: 'Zml4dHVyZQ==', interactiveMode: 'Never', namespace: 'fixture' });
   assert.equal(JSON.parse(readFileSync(join(store, 'clusters/cluster-1/exec-credential.gpg'), 'utf8')).status.token, 'synthetic-first-access-token');
+  const retainedAccess = readFileSync(values, 'utf8');
+  const retainedExec = readFileSync(join(store, 'clusters/cluster-1/exec-credential.gpg'), 'utf8');
+  assert.notEqual(run(mockPass + 'direnv() { :; }\n' + firstAccessProducer).status, 0,
+    'resumption cannot overwrite an issued ExecCredential by rerunning creation');
+  assert.equal(readFileSync(values, 'utf8'), retainedAccess);
+  assert.equal(readFileSync(join(store, 'clusters/cluster-1/exec-credential.gpg'), 'utf8'), retainedExec);
+  assert.equal(readFileSync(join(base, 'kubeconfig'), 'utf8'), firstNativeAccess,
+    'native config view and retention never modify the original first-access input');
   const projectionRoot = join(temporary, 'public-projection');
   mkdirSync(projectionRoot);
   mkdirSync(join(projectionRoot, '.git'));
@@ -359,7 +379,6 @@ try {
     ['trust/endpoint config', record => { record.certificateAuthorities = { ca: { certificates: 'unused', files: ['guest/ssh.config'] } }; }],
     ['protected input', record => { record.protectedInputs = { input: { destination: { file: 'identity.pub' } } }; }],
     ['private identity', record => { record.sshAccess.identities.admin.privateKeyFile = join(projectionRoot, 'identity.pub'); }],
-    ['legacy public profile', record => { record.clusters = { legacy: { kubeconfig: { profile: 'identity.pub' } } }; }],
   ];
   for (const [label, change] of badDestinations) {
     const candidate = structuredClone(publicRecord);

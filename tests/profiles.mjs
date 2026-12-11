@@ -68,17 +68,16 @@ const record = {
   deployments: { restic: { instance: 'restic', cluster: 'a', namespace: 'backup', release: 'backup', package: 'restic' } },
 };
 let publicCA;
-function profile(id) {
-  const context = `sample-production-${id}`;
-  return { apiVersion: 'v1', kind: 'Config',
-    clusters: [{ name: id, cluster: { server: `https://${id}.example.invalid:6443`, 'certificate-authority-data': publicCA } }],
-    contexts: [{ name: context, context: { cluster: id, user: id } }],
-    users: [{ name: id, user: { exec: { apiVersion: 'client.authentication.k8s.io/v1',
-      command: 'pass', args: ['show', `clusters/${id}/exec`], interactiveMode: id === 'a' ? 'Never' : 'IfAvailable' } } }],
-    'current-context': context };
+function access(id) {
+  return { certificateAuthorityData: publicCA, interactiveMode: id === 'a' ? 'Never' : 'IfAvailable' };
 }
 async function writeRecord() { await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record)); }
-async function writeProfile(id, value = profile(id)) { await fs.writeFile(path.join(installation, `${id}.json`), typeof value === 'string' ? value : JSON.stringify(value)); }
+async function resetAccess() {
+  record.clusters.a.kubeconfig = { context: 'sample-production-a', access: access('a'),
+    credential: { passEntry: 'clusters/a/exec' } };
+  record.clusters.a.observed.api.endpoint = 'https://a.example.invalid:6443';
+  await writeRecord();
+}
 async function config(file) { return JSON.parse(await fs.readFile(file, 'utf8')); }
 try {
   await fs.mkdir(bin, { recursive: true });
@@ -114,9 +113,8 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   await selector(installation, loader);
   await fs.writeFile(path.join(installation, 'ssh.config'), 'Host c1n1\n  HostName 192.0.2.10\n  User operator\n');
   for (const id of ['a', 'b']) {
-    record.clusters[id] = { kubeconfig: { profile: `${id}.json`, context: `sample-production-${id}`, credential: { passEntry: `clusters/${id}/exec` } },
+    record.clusters[id] = { kubeconfig: { access: access(id), context: `sample-production-${id}`, credential: { passEntry: `clusters/${id}/exec` } },
       observed: { api: { endpoint: `https://${id}.example.invalid:6443` } } };
-    await writeProfile(id);
     await selector(path.join(installation, `clusters/${id}`), 'source_env ../../.envrc\nload_cluster "${PWD##*/}"\n');
   }
   const application = path.join(installation, 'clusters/a/applications/restic');
@@ -232,33 +230,35 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   await first.enter(installation);
   assert.equal((await config(one.KUBECONFIG))['current-context'], 'sample-production-b');
   // Editing only a public input resets selection, not to the first cluster.
-  const modified = profile('a'); modified.contexts[0].context.namespace = 'retained-default';
-  await writeProfile('a', modified);
+  record.clusters.a.kubeconfig.access.namespace = 'retained-default';
+  await writeRecord();
   await first.run('direnv reload; eval "$(direnv export bash)"');
   assert.equal((await config(one.KUBECONFIG))['current-context'], '__base_access_disabled__');
   const failureCases = [
     ['malformed inventory', async () => fs.writeFile(path.join(installation, 'installation.yaml'), '[broken')],
-    ['malformed YAML', async () => writeProfile('a', '[broken')],
-    ['embedded token', async () => { const p = profile('a'); p.users[0].user.token = 'FORBIDDEN-EMBEDDED-TOKEN'; await writeProfile('a', p); }],
-    ['embedded key', async () => { const p = profile('a'); p.users[0].user['client-key-data'] = 'FORBIDDEN-EMBEDDED-KEY'; await writeProfile('a', p); }],
-    ['unexpected exec', async () => { const p = profile('a'); p.users[0].user.exec.command = 'sh'; await writeProfile('a', p); }],
-    ['exec requires interactive stdin', async () => { const p = profile('a'); p.users[0].user.exec.interactiveMode = 'Always'; await writeProfile('a', p); }],
-    ['unexpected exec environment', async () => { const p = profile('a'); p.users[0].user.exec.env = [{ name: 'GNUPGHOME', value: '/other/keyring' }]; await writeProfile('a', p); }],
-    ['foreign endpoint', async () => { const p = profile('a'); p.clusters[0].cluster.server = 'https://foreign.invalid'; await writeProfile('a', p); }],
-    ['foreign context', async () => { const p = profile('a'); p.contexts[0].name = 'foreign'; await writeProfile('a', p); }],
-    ['reserved disabled context', async () => { const p = profile('a');
-      record.clusters.a.kubeconfig.context = p.contexts[0].name = '__base_access_disabled__';
-      p['current-context'] = '__base_access_disabled__'; await writeRecord(); await writeProfile('a', p); }],
-    ['external CA file', async () => { const p = profile('a'); p.clusters[0].cluster['certificate-authority'] = '/private/ca'; await writeProfile('a', p); }],
-    ['malformed CA', async () => { const p = profile('a'); p.clusters[0].cluster['certificate-authority-data'] = 'bm90LWEtY2VydGlmaWNhdGU='; await writeProfile('a', p); }],
-    ['private material hidden after CA', async () => { const p = profile('a'); p.clusters[0].cluster['certificate-authority-data'] =
-      Buffer.from(`${Buffer.from(publicCA, 'base64')}\\n-----BEGIN PRIVATE KEY-----\\nU0VDUkVU\\n-----END PRIVATE KEY-----\\n`).toString('base64'); await writeProfile('a', p); }],
+    ['removed public profile', async () => { delete record.clusters.a.kubeconfig.access;
+      record.clusters.a.kubeconfig.profile = 'deleted-access.yaml'; await writeRecord(); }],
+    ['removed complete kubeconfig pass reference', async () => { delete record.clusters.a.kubeconfig.access; await writeRecord(); }],
+    ['removed complete kubeconfig file reference', async () => { delete record.clusters.a.kubeconfig.access;
+      record.clusters.a.kubeconfig.credential = { file: '/protected/deleted-kubeconfig' }; await writeRecord(); }],
+    ['missing ExecCredential reference', async () => { delete record.clusters.a.kubeconfig.credential; await writeRecord(); }],
+    ['embedded token', async () => { record.clusters.a.kubeconfig.access.token = 'FORBIDDEN-EMBEDDED-TOKEN'; await writeRecord(); }],
+    ['embedded key', async () => { record.clusters.a.kubeconfig.access['client-key-data'] = 'FORBIDDEN-EMBEDDED-KEY'; await writeRecord(); }],
+    ['unexpected exec', async () => { record.clusters.a.kubeconfig.access.exec = { command: 'sh' }; await writeRecord(); }],
+    ['exec requires interactive stdin', async () => { record.clusters.a.kubeconfig.access.interactiveMode = 'Always'; await writeRecord(); }],
+    ['unexpected exec environment', async () => { record.clusters.a.kubeconfig.access.env = [{ name: 'GNUPGHOME', value: '/other/keyring' }]; await writeRecord(); }],
+    ['insecure endpoint', async () => { record.clusters.a.observed.api.endpoint = 'http://a.example.invalid'; await writeRecord(); }],
+    ['reserved disabled context', async () => { record.clusters.a.kubeconfig.context = '__base_access_disabled__'; await writeRecord(); }],
+    ['external CA file', async () => { record.clusters.a.kubeconfig.access['certificate-authority'] = '/private/ca'; await writeRecord(); }],
+    ['malformed CA', async () => { record.clusters.a.kubeconfig.access.certificateAuthorityData = 'bm90LWEtY2VydGlmaWNhdGU='; await writeRecord(); }],
+    ['private material hidden after CA', async () => { record.clusters.a.kubeconfig.access.certificateAuthorityData =
+      Buffer.from(`${Buffer.from(publicCA, 'base64')}\n-----BEGIN PRIVATE KEY-----\nU0VDUkVU\n-----END PRIVATE KEY-----\n`).toString('base64'); await writeRecord(); }],
     ['denied decryption', async () => fs.writeFile(path.join(temporary, 'deny'), '')],
     ['missing pass', async () => first.run(`export PATH=${quote(withoutPass)}`)],
     ['missing entry', async () => { record.clusters.a.kubeconfig.credential.passEntry = 'missing'; await writeRecord(); }],
   ];
   for (const [label, change] of failureCases) {
-    await writeProfile('a');
+    await resetAccess();
     await change();
     const failed = await first.run('direnv reload; eval "$(direnv export bash)"');
     assert.equal(failed.KUBECONFIG, one.KUBECONFIG, label);
@@ -280,9 +280,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
     assert.doesNotMatch(refused.stderr, /localhost:8080|connect:|dial tcp/, label);
     await fs.rm(path.join(temporary, 'deny'), { force: true });
     if (label === 'missing pass') await first.run(`export PATH=${quote(environment.PATH)}`);
-    record.clusters.a.kubeconfig.credential.passEntry = 'clusters/a/exec';
-    record.clusters.a.kubeconfig.context = 'sample-production-a';
-    await writeRecord(); await writeProfile('a');
+    await resetAccess();
     const recovered = await first.run('direnv reload; eval "$(direnv export bash)"');
     assert.equal(recovered.KUBECONFIG, one.KUBECONFIG, `${label}: retry`);
     assert.equal((await config(one.KUBECONFIG)).contexts.length, 2, `${label}: profiles restored`);
@@ -290,8 +288,9 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   await first.run('kubectl config use-context sample-production-b >/dev/null');
   const other = path.join(temporary, 'other customer');
   await selector(other, loader);
-  await fs.writeFile(path.join(other, 'installation.yaml'), JSON.stringify({ ...record, customer: 'other' }));
-  const failedSwitch = await first.enter(other); // Declared profiles do not exist here.
+  await fs.writeFile(path.join(other, 'installation.yaml'), JSON.stringify({ ...record, customer: 'other',
+    credentials: { passStore: 'unavailable-store' } }));
+  const failedSwitch = await first.enter(other);
   assert.equal(failedSwitch.KUBECONFIG, one.KUBECONFIG);
   assert.equal(failedSwitch.BARTL_SSH_CONFIG, undefined, 'no previous-customer SSH fallback');
   assert.deepEqual((await config(one.KUBECONFIG)).contexts, []);
@@ -299,7 +298,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   await first.enter(installation);
   assert.equal((await config(one.KUBECONFIG))['current-context'], '__base_access_disabled__',
     'failed customer switch cannot revive the previous customer selection');
-  for (const id of ['a', 'b']) await fs.copyFile(path.join(installation, `${id}.json`), path.join(other, `${id}.json`));
+  await fs.writeFile(path.join(other, 'installation.yaml'), JSON.stringify({ ...record, customer: 'other' }));
   const otherState = await first.enter(other);
   assert.equal(otherState.KUBECONFIG, one.KUBECONFIG, 'one writable slot across customers');
   assert.equal((await config(otherState.KUBECONFIG))['current-context'], '__base_access_disabled__');
@@ -322,10 +321,8 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   await fs.rm(disabledPath);
   // Fresh-checkout inventory inputs: no retained access.yaml or SSH trust files.
   for (const id of ['a', 'b']) {
-    delete record.clusters[id].kubeconfig.profile;
-    record.clusters[id].kubeconfig.access = { certificateAuthorityData: publicCA,
-      namespace: id === 'a' ? 'application' : 'backup', interactiveMode: id === 'a' ? 'Never' : 'IfAvailable' };
-    await fs.rm(path.join(installation, `${id}.json`));
+    record.clusters[id].kubeconfig.access = { ...access(id),
+      namespace: id === 'a' ? 'application' : 'backup' };
   }
   record.sshAccess = { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'administrator.pub' } },
     endpoints: { guest: { owner: { kind: 'vm', id: 'guest' }, aliases: ['c1n1', 'a-node1'],
