@@ -563,6 +563,36 @@ try {
       api: 'https://192.0.2.1:6443', namespace: 'app', package: 'app', observed: observed(1),
     });
     assert.deepEqual(disposed.operations.recovery.points.app, { selected: recovery.operations.recovery.points.app.selected });
+    // Execute the unchanged cleanup with local clocks, but retain real UTC disposal time.
+    const disposalFormat = cleanup.match(/"disposedAt": \(now (\|[^\n]+)\),/);
+    assert.ok(disposalFormat, `${provider}: extract the native disposal timestamp pipeline`);
+    for (const [zone, winter, summer] of [
+      ['UTC', '2026-01-10T12:00:00Z', '2026-07-10T12:00:00Z'],
+      ['Europe/Berlin', '2026-01-10T13:00:00+01:00', '2026-07-10T14:00:00+02:00'],
+      ['America/New_York', '2026-01-10T07:00:00-05:00', '2026-07-10T08:00:00-04:00'],
+      ['Asia/Kathmandu', '2026-01-10T17:45:00+05:45', '2026-07-10T17:45:00+05:45'],
+    ]) {
+      const env = { ...removalEnv, TZ: zone };
+      for (const [instant, expected] of [[winter, '2026-01-10T12:00:00Z'], [summer, '2026-07-10T12:00:00Z']]) {
+        // Freeze only the input instant; exercise the exact formatting pipeline from the recipe.
+        const fixed = spawnSync('yq', ['-n', `strenv(FIXED_INSTANT) | tz(strenv(TZ)) ${disposalFormat[1]}`],
+          { env: { ...env, FIXED_INSTANT: instant }, encoding: 'utf8' });
+        assert.equal(fixed.status, 0, `${provider}/${zone}: ${fixed.stderr}`);
+        assert.equal(fixed.stdout.trim(), expected, `${provider}/${zone}: normalize winter and summer to UTC`);
+      }
+      writeFileSync(removalValues, JSON.stringify(recovery));
+      const before = Date.now();
+      const result = spawnSync('bash', ['-c', `${guard}\n${cleanup}`], { env, encoding: 'utf8' });
+      const after = Date.now();
+      assert.equal(result.status, 0, `${provider}/${zone}: ${result.stderr}`);
+      const removed = yaml(removalValues);
+      validRemoval(removed);
+      const timestamp = removed.operations.recovery.handoffs.app.disposedSource.disposedAt;
+      assert.match(timestamp, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+      const disposedAt = Date.parse(timestamp);
+      assert.ok(disposedAt >= Math.floor(before / 1000) * 1000 && disposedAt <= after,
+        `${provider}/${zone}: ${timestamp} must be the actual disposal instant at whole-second precision`);
+    }
     removalEnv.CLUSTER_ID = 'cluster-2';
     removalEnv.VM_ID = 'vm-2';
     writeFileSync(removalValues, JSON.stringify(disposed));

@@ -617,7 +617,7 @@ yq -i '
     (.source as $source | $record.deployments[$source] as $deployment |
       $record.clusters[$deployment.cluster] as $cluster |
       .disposedSource = ({
-        "disposedAt": (now | format_datetime("2006-01-02T15:04:05Z")),
+        "disposedAt": (now | tz("UTC") | format_datetime("2006-01-02T15:04:05Z")),
         "cluster": $deployment.cluster, "namespace": $deployment.namespace,
         "package": $deployment.package, "context": ($cluster.kubeconfig.context // null),
         "api": ($cluster.observed.api.endpoint // null), "observed": ($deployment.observed // null)
