@@ -12,20 +12,27 @@ yq '.providers // {}' "$VALUES"
 
 If the intended project is already recorded, keep its entry name for the cluster configuration below and skip the registration block.
 
-Otherwise, choose an unused entry name and the Hetzner project:
+Otherwise, choose an unused entry name, the Hetzner project and one already supplied token source. Keep an explicitly selected `HETZNER_CREDENTIAL`; otherwise the example defaults to an encrypted entry in the installation's selected pass store. Select `{"file":"/absolute/path/to/provider-token"}` for an independently retained token file, or `{"environment":"ACME_HETZNER_TOKEN"}` for an explicitly supplied, distinct environment variable:
 
 ```bash
 export PROVIDER_ENTRY=hetzner
 export HETZNER_PROJECT=acme
+export HETZNER_CREDENTIAL=${HETZNER_CREDENTIAL:-'{"passEntry":"providers/hetzner/token"}'}
 
 yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
   "type": "hetzner",
   "scope": {"project": strenv(HETZNER_PROJECT)},
-  "credentials": {"environment": "HCLOUD_TOKEN"}
+  "credentials": env(HETZNER_CREDENTIAL)
 }' "$VALUES"
 ```
 
-`HETZNER_PROJECT` records the intended project; it does not select it. The token supplied when provisioning determines the actual project.
+`HETZNER_PROJECT` records the intended project; it does not select it. The referenced token determines the actual project. Keep an existing provider's credential binding rather than replacing it when adding a cluster.
+
+## Selected provider access
+
+The `base/` selector reads only the selected VM's provider credential reference and exports its token for native `hcloud`. A `passEntry` requires `pass` and the installation's configured `credentials.passStore`; a `file` contains the token itself and may be absolute or installation-relative. An `environment` source must name a separately supplied variable, such as `ACME_HETZNER_TOKEN`, not loader-owned `HCLOUD_TOKEN`. All three sources are read again on inventory reload. No provider token is selected at installation, cluster or application scope.
+
+The loader uses `HCLOUD_CONFIG=/dev/null` and clears inherited provider context, endpoint and default SSH-key choices. It preserves native operation preferences and does not change `GNUPGHOME`, `SSH_AUTH_SOCK` or the agent's authorized keys. Missing, invalid or undecryptable selected credentials disable provider access without restoring another project's token; Kubernetes and SSH remain independent. Fix the selected credential source and reload direnv before continuing. Never infer the project from a personal CLI context.
 
 ## Define the new cluster
 
@@ -87,10 +94,11 @@ Continue at the next prompt. The `base/` selector loads the VM's provider contex
 
 ## Create the VM with Hetzner
 
-Supply the token for the selected provider's project:
+At the next prompt after entering `base/`, [selected provider access](#selected-provider-access) is already bound. Verify the record and project authorization without displaying its token:
 
 ```bash
-export HCLOUD_TOKEN="CHANGE_TO_ACTUAL_TOKEN"
+yq '.providers[strenv(PROVIDER)] | {"scope": .scope, "credentials": .credentials}' "$VALUES"
+test -n "${HCLOUD_TOKEN:-}"
 ```
 
 Select the SSH key to install on the VM and its matching local private key:
@@ -185,7 +193,7 @@ SSH may not be ready immediately after creation. If the connection is refused or
 
 ## Verify the provider
 
-In the provider `base/` directory with the selected project's `HCLOUD_TOKEN` supplied:
+In the provider `base/` directory, after its [selected provider access](#selected-provider-access) has loaded:
 
 ```bash
 hcloud server describe "$ID"
@@ -232,7 +240,7 @@ read -r -p 'Cluster key: ' CLUSTER_ID
 cd "$WORK_DIR/clusters/$CLUSTER_ID"
 ```
 
-Wait for the next prompt. Supply the selected Hetzner project's `HCLOUD_TOKEN`, enter machine scope and continue at the next prompt:
+Wait for the next prompt, enter machine scope and continue at the following prompt so the selected provider access loads:
 
 ```bash
 cd "$CLUSTER_WORK_DIR"
@@ -272,7 +280,7 @@ From the prepared cluster directory, select its machine context:
 cd "$CLUSTER_WORK_DIR"
 ```
 
-At the next prompt, with the selected provider's `HCLOUD_TOKEN` supplied, inspect the resources:
+At the next prompt, with [selected provider access](#selected-provider-access) loaded, inspect the resources:
 
 ```bash
 set -euo pipefail

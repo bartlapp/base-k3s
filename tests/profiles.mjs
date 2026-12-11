@@ -4,20 +4,47 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
+import https from 'node:https';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 
-// Synthetic pass output only; no provider, Kubernetes API or real keyring access.
+// Synthetic credentials and a local TLS API only; no live infrastructure or real keyring access.
 const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'base-profiles-')));
 const installation = path.join(temporary, 'customer installation');
 const bin = path.join(temporary, 'bin');
 const personal = path.join(temporary, 'personal.json');
+// Native target/authentication inputs are isolated, not all tool preferences.
+const targetInputs = {
+  HCLOUD_TOKEN: 'SYNTHETIC-PERSONAL-PROVIDER-TOKEN', HCLOUD_CONTEXT: 'personal',
+  HCLOUD_ENDPOINT: 'http://127.0.0.1:1/personal', HETZNER_ENDPOINT: 'http://127.0.0.1:1/personal',
+  HCLOUD_DEFAULT_SSH_KEYS: 'personal-key',
+  HELM_KUBEAPISERVER: 'https://127.0.0.1:1/personal', HELM_KUBECAFILE: '/personal/ca',
+  HELM_KUBEASGROUPS: 'personal-group', HELM_KUBEASUSER: 'personal-user',
+  HELM_KUBECONTEXT: 'personal', HELM_KUBETOKEN: 'SYNTHETIC-PERSONAL-HELM-TOKEN',
+  HELM_KUBEINSECURE_SKIP_TLS_VERIFY: 'true', HELM_KUBETLS_SERVER_NAME: 'personal.invalid',
+  HELM_NAMESPACE: 'personal', HELM_DRIVER: 'sql',
+  HELM_DRIVER_SQL_CONNECTION_STRING: 'postgresql://personal.invalid/helm',
+  KUBERNETES_MASTER: 'https://127.0.0.1:1/personal',
+  KUBERNETES_SERVICE_HOST: '127.0.0.1', KUBERNETES_SERVICE_PORT: '1', POD_NAMESPACE: 'personal',
+  KUBERC: path.join(temporary, 'personal-kuberc'),
+};
+const operationInputs = {
+  HELM_MAX_HISTORY: '17', HELM_BURST_LIMIT: '73', HELM_QPS: '23', HELM_DEBUG: 'false',
+  HCLOUD_POLL_INTERVAL: '750ms', HCLOUD_QUIET: 'true',
+  HELM_REGISTRY_CONFIG: path.join(temporary, 'registry.json'),
+};
 const environment = { ...process.env, DIRENV_CONFIG: path.join(temporary, 'config'),
   XDG_DATA_HOME: path.join(temporary, 'data'), TMPDIR: `${temporary}/`,
   KUBECONFIG: personal, PASSWORD_STORE_DIR: '/personal/store',
-  GNUPGHOME: '/synthetic/inherited/keyring', PATH: `${bin}:${process.env.PATH}` };
+  GNUPGHOME: '/synthetic/inherited/keyring', PATH: `${bin}:${process.env.PATH}`,
+  SSH_AUTH_SOCK: path.join(temporary, 'authorized-agent.socket'),
+  ACME_PROVIDER_TOKEN: 'SYNTHETIC-NAMED-PROVIDER-TOKEN',
+  token: 'SYNTHETIC-LOWERCASE-PROVIDER-TOKEN',
+  HCLOUD_CONFIG: path.join(temporary, 'personal-hcloud.toml'), KUBECTL_KUBERC: 'true',
+  ...targetInputs, ...operationInputs };
 for (const key of Object.keys(environment)) if (key.startsWith('DIRENV_') && key !== 'DIRENV_CONFIG') delete environment[key];
 delete environment.BARTL_SHELL_SESSION;
+for (const key of ['kind', 'reference', 'credential']) delete environment[key];
 const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
 function command(program, args, cwd = temporary) {
   const result = spawnSync(program, args, { cwd, env: environment, encoding: 'utf8' });
@@ -31,11 +58,10 @@ async function selector(directory, content) {
 }
 const terminals = [];
 const gcChildren = [];
+let api;
 function terminal(withSession = true) {
-  const child = spawn('bash', ['--noprofile', '--norc', '-i'], { cwd: temporary,
-    env: environment, stdio: ['pipe', 'pipe', 'pipe'] });
-  if (withSession) child.stdin.write('export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"\n');
-  child.stdin.write('eval "$(direnv hook bash)"\n');
+  const child = spawn('bash', ['--noprofile', '--rcfile', path.join(temporary, 'bashrc'), '-i'], { cwd: temporary,
+    env: { ...environment, TEST_WITH_SESSION: withSession ? '1' : '0' }, stdio: ['pipe', 'pipe', 'pipe'] });
   const output = readline.createInterface({ input: child.stdout });
   let pending;
   let diagnostics = '';
@@ -53,7 +79,7 @@ function terminal(withSession = true) {
       child.stdin.write(`${script}\n${quote(process.execPath)} -e 'console.log("__RESULT__"+JSON.stringify(process.env))'\n`);
       return answer;
     },
-    async enter(directory) { return this.run(`cd ${quote(directory)}; eval "$(direnv export bash)"`); },
+    async enter(directory) { return this.run(`cd ${quote(directory)}`); },
     diagnostics: () => diagnostics,
     close() { child.stdin.end('exit\n'); output.close(); },
   };
@@ -81,10 +107,18 @@ async function resetAccess() {
 async function config(file) { return JSON.parse(await fs.readFile(file, 'utf8')); }
 try {
   await fs.mkdir(bin, { recursive: true });
-  // Generate only a synthetic public certificate; discard its private key.
-  publicCA = Buffer.from(command('openssl', ['req', '-x509', '-newkey', 'ec',
-    '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-subj', '/CN=synthetic.invalid',
-    '-days', '1', '-keyout', '/dev/null'])).toString('base64');
+  // Prepare shell startup once; operation below is ordinary cd/native commands.
+  await fs.writeFile(path.join(temporary, 'bashrc'), 'if [ "$TEST_WITH_SESSION" = 1 ]; then export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"; fi\neval "$(direnv hook bash)"\n');
+  // Synthetic TLS identity; never touch a real keyring or authorized SSH agent.
+  publicCA = Buffer.from(command('openssl', ['req', '-x509', '-newkey', 'rsa:2048',
+    '-nodes', '-subj', '/CN=localhost',
+    '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
+    '-days', '1', '-keyout', path.join(temporary, 'api.key')])).toString('base64');
+  await fs.writeFile(environment.KUBERC, JSON.stringify({
+    apiVersion: 'kubectl.config.k8s.io/v1beta1', kind: 'Preference',
+    defaults: [{ command: 'get', options: [{ name: 'server', default: 'https://127.0.0.1:1/personal' }] }],
+  }));
+  await fs.writeFile(environment.HCLOUD_CONFIG, 'active_context = "personal"\n[[contexts]]\nname = "personal"\ntoken = "SYNTHETIC-CONFIG-PROVIDER-TOKEN"\n');
   await fs.writeFile(personal, JSON.stringify({ apiVersion: 'v1', kind: 'Config',
     clusters: [{ name: 'personal', cluster: { server: 'https://personal.example.invalid:6443',
       'certificate-authority-data': publicCA } }],
@@ -96,8 +130,15 @@ try {
 [ "$PASSWORD_STORE_DIR" = ${quote(path.join(temporary, 'protected-store'))} ] || exit 91
 [ "$GNUPGHOME" = /synthetic/inherited/keyring ] || exit 92
 [ "$1" = show ] || exit 93
+printf '%s\\n' "$2" >> ${quote(path.join(temporary, 'pass-entries'))}
 [ ! -e ${quote(path.join(temporary, 'deny'))} ] || exit 94
-case "$2" in clusters/a/exec|clusters/b/exec) ;; *) exit 95 ;; esac
+case "$2" in
+  providers/a/token|providers/b/token)
+    [ ! -e ${quote(path.join(temporary, 'deny-provider'))} ] || exit 96
+    printf 'SYNTHETIC-%s\\n' "$2"; exit ;;
+  clusters/a/exec|clusters/b/exec) ;;
+  *) exit 95 ;;
+esac
 printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"SYNTHETIC-NEVER-WRITE-THIS-TOKEN"}}'
 `, { mode: 0o755 });
   const withoutPass = path.join(temporary, 'tools-without-pass');
@@ -112,10 +153,17 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   const loader = await fs.readFile(new URL('../installation.envrc', import.meta.url), 'utf8');
   await selector(installation, loader);
   await fs.writeFile(path.join(installation, 'ssh.config'), 'Host c1n1\n  HostName 192.0.2.10\n  User operator\n');
+  record.providers = {};
+  record.vms = {};
   for (const id of ['a', 'b']) {
-    record.clusters[id] = { kubeconfig: { access: access(id), context: `sample-production-${id}`, credential: { passEntry: `clusters/${id}/exec` } },
+    record.providers[id] = { type: 'hetzner', scope: { project: `project-${id}` },
+      credentials: { passEntry: `providers/${id}/token` } };
+    record.vms[id] = { provider: id, configuration: { name: `guest-${id}`, location: 'hel1', serverType: 'cpx32' } };
+    record.clusters[id] = { management: 'self-managed', nodes: { [id]: { role: 'server' } },
+      kubeconfig: { access: access(id), context: `sample-production-${id}`, credential: { passEntry: `clusters/${id}/exec` } },
       observed: { api: { endpoint: `https://${id}.example.invalid:6443` } } };
     await selector(path.join(installation, `clusters/${id}`), 'source_env ../../.envrc\nload_cluster "${PWD##*/}"\n');
+    await selector(path.join(installation, `clusters/${id}/base`), 'source_env ../.envrc\nload_hetzner\n');
   }
   const application = path.join(installation, 'clusters/a/applications/restic');
   await selector(application, 'source_env ../../.envrc\nload_deployment restic\n');
@@ -128,6 +176,13 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.notEqual(one.BARTL_SHELL_SESSION, two.BARTL_SHELL_SESSION);
   assert.match(one.BARTL_SHELL_SESSION, /^[1-9][0-9]*-[0-9a-f]{32}$/);
   assert.equal(one.GNUPGHOME, environment.GNUPGHOME);
+  assert.equal(one.SSH_AUTH_SOCK, environment.SSH_AUTH_SOCK);
+  for (const [key, value] of Object.entries(targetInputs)) {
+    assert.equal(one[key], undefined, `${key}: inherited target/authentication must not survive installation activation`);
+  }
+  assert.equal(one.HCLOUD_CONFIG, '/dev/null');
+  assert.equal(one.KUBECTL_KUBERC, 'false');
+  for (const [key, value] of Object.entries(operationInputs)) assert.equal(one[key], value, `${key}: operation preference preserved`);
   assert.equal(one.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'));
   let active = await config(one.KUBECONFIG);
   assert.equal(active['current-context'], '__base_access_disabled__', 'never guess a cluster');
@@ -136,6 +191,111 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal(active.users[0].user.exec.interactiveMode, 'Never');
   assert.equal(active.users[1].user.exec.interactiveMode, 'IfAvailable');
   assert.deepEqual(active.users[0].user.exec.env, [{ name: 'PASSWORD_STORE_DIR', value: path.join(temporary, 'protected-store') }]);
+  const requests = [];
+  api = https.createServer({ key: await fs.readFile(path.join(temporary, 'api.key')),
+    cert: Buffer.from(publicCA, 'base64') }, (request, response) => {
+    requests.push({ url: request.url, authorization: request.headers.authorization,
+      impersonateUser: request.headers['impersonate-user'], impersonateGroup: request.headers['impersonate-group'] });
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify(request.url === '/version'
+      ? { major: '1', minor: '34', gitVersion: 'v1.34.0' }
+      : { apiVersion: 'v1', kind: 'SecretList', metadata: { resourceVersion: '1' }, items: [] }));
+  });
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  record.clusters.a.observed.api.endpoint = `https://127.0.0.1:${api.address().port}`;
+  await writeRecord();
+  await first.run('direnv reload');
+  const authenticated = await first.run('kubectx sample-production-a >/dev/null; kubens -f selected >/dev/null; kubectl get --raw=/version >/dev/null && helm list -o json >/dev/null; export AUTH_RESULT=$?');
+  assert.equal(authenticated.AUTH_RESULT, '0', first.diagnostics());
+  assert.ok(requests.some(request => request.url === '/version'), 'real kubectl reaches only the synthetic selected API');
+  assert.ok(requests.some(request => request.url.startsWith('/api/v1/namespaces/selected/secrets')), 'Helm follows selected context and namespace, not inherited targets/SQL driver');
+  for (const request of requests) {
+    assert.equal(request.authorization, 'Bearer SYNTHETIC-NEVER-WRITE-THIS-TOKEN', 'real client executes selected pass credential');
+    assert.equal(request.impersonateUser, undefined);
+    assert.equal(request.impersonateGroup, undefined);
+  }
+  const providerState = await first.run('export PROVIDER_CONFIG_RESULT="$(hcloud --quiet=false config get config)"; export PROVIDER_TOKEN_RESULT="$(hcloud --quiet=false config get token --allow-sensitive)"');
+  assert.equal(providerState.PROVIDER_CONFIG_RESULT, '/dev/null');
+  assert.equal(providerState.PROVIDER_TOKEN_RESULT, '', 'no personal provider token/config fallback');
+  await resetAccess();
+  await first.run('direnv reload');
+  requests.length = 0;
+  assert.doesNotMatch(await fs.readFile(path.join(temporary, 'pass-entries'), 'utf8'), /providers\//,
+    'root scopes never decrypt provider credentials');
+  const machineA = path.join(installation, 'clusters/a/base');
+  const machineB = path.join(installation, 'clusters/b/base');
+  let machine = await first.enter(machineA);
+  assert.equal(machine.HCLOUD_TOKEN, 'SYNTHETIC-providers/a/token');
+  assert.equal(machine.HCLOUD_CONFIG, '/dev/null');
+  assert.equal(machine.GNUPGHOME, environment.GNUPGHOME);
+  assert.equal(machine.SSH_AUTH_SOCK, environment.SSH_AUTH_SOCK);
+  assert.equal((await second.enter(machineB)).HCLOUD_TOKEN, 'SYNTHETIC-providers/b/token', 'second terminal selects its own provider');
+  machine = await first.run('export NATIVE_PROVIDER_TOKEN="$(hcloud --quiet=false config get token --allow-sensitive)"');
+  assert.equal(machine.NATIVE_PROVIDER_TOKEN, 'SYNTHETIC-providers/a/token', 'native hcloud consumes selected provider authentication');
+  record.providers.a.credentials = { passEntry: 'providers/b/token' };
+  await writeRecord();
+  machine = await first.run('direnv reload');
+  assert.equal(machine.HCLOUD_TOKEN, 'SYNTHETIC-providers/b/token', 'inventory reload rebinds selected provider');
+  record.providers.a.credentials = { passEntry: 'providers/a/token' };
+  await writeRecord();
+  assert.equal((await first.run('direnv reload')).HCLOUD_TOKEN, 'SYNTHETIC-providers/a/token');
+  const providerInstallation = path.join(temporary, 'another provider installation');
+  await selector(providerInstallation, loader);
+  const providerRecord = structuredClone(record);
+  providerRecord.customer = 'another';
+  providerRecord.providers.a.credentials = { passEntry: 'providers/b/token' };
+  await fs.writeFile(path.join(providerInstallation, 'installation.yaml'), JSON.stringify(providerRecord));
+  await selector(path.join(providerInstallation, 'clusters/a'), 'source_env ../../.envrc\nload_cluster "${PWD##*/}"\n');
+  await selector(path.join(providerInstallation, 'clusters/a/base'), 'source_env ../.envrc\nload_hetzner\n');
+  assert.equal((await first.enter(path.join(providerInstallation, 'clusters/a/base'))).HCLOUD_TOKEN,
+    'SYNTHETIC-providers/b/token', 'installation switching selects its retained provider, not previous access');
+  assert.equal((await first.enter(machineA)).HCLOUD_TOKEN, 'SYNTHETIC-providers/a/token');
+  assert.equal((await first.enter(machineB)).HCLOUD_TOKEN, 'SYNTHETIC-providers/b/token');
+  assert.equal((await first.enter(application)).HCLOUD_TOKEN, undefined, 'application scope has no provider token');
+  assert.equal((await first.enter(installation)).HCLOUD_TOKEN, undefined, 'root scope has no provider token');
+  await second.enter(installation);
+  await first.enter(machineA);
+  const sourceToken = path.join(installation, 'provider-token');
+  await fs.writeFile(sourceToken, 'SYNTHETIC-FILE-PROVIDER-TOKEN\n', { mode: 0o600 });
+  for (const [credential, expected] of [
+    [{ file: 'provider-token' }, 'SYNTHETIC-FILE-PROVIDER-TOKEN'],
+    [{ environment: 'ACME_PROVIDER_TOKEN' }, environment.ACME_PROVIDER_TOKEN],
+    [{ environment: 'token' }, environment.token],
+  ]) {
+    record.providers.a.credentials = credential;
+    await writeRecord();
+    assert.equal((await first.run('direnv reload')).HCLOUD_TOKEN, expected, 'explicit native credential source');
+  }
+  for (const [label, credential] of [
+    ['missing pass entry', { passEntry: 'missing' }],
+    ['invalid pass path', { passEntry: '../providers/a/token' }],
+    ['missing file', { file: 'missing-provider-token' }],
+    ['missing environment source', { environment: 'UNSET_PROVIDER_TOKEN' }],
+    ['absent source must not read local kind', { environment: 'kind' }],
+    ['absent source must not read local reference', { environment: 'reference' }],
+    ['absent source must not read local credential', { environment: 'credential' }],
+    ['loader-owned output is not an input', { environment: 'HCLOUD_TOKEN' }],
+    ['malformed reference', { passEntry: 'providers/a/token', environment: 'ACME_PROVIDER_TOKEN' }],
+  ]) {
+    record.providers.a.credentials = credential;
+    await writeRecord();
+    machine = await first.run('direnv reload');
+    assert.equal(machine.HCLOUD_TOKEN, undefined, label);
+    assert.equal(machine.HCLOUD_CONFIG, '/dev/null', label);
+    assert.equal(machine.CLUSTER_ID, 'a', `${label}: failed provider binding publishes current scope`);
+    assert.equal(machine.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'), `${label}: SSH stays independent`);
+    assert.equal((await config(machine.KUBECONFIG)).contexts.length, 2, `${label}: Kubernetes stays independent`);
+  }
+  record.providers.a.credentials = { passEntry: 'providers/a/token' };
+  await writeRecord();
+  await fs.writeFile(path.join(temporary, 'deny-provider'), '');
+  machine = await first.run('direnv reload');
+  assert.equal(machine.HCLOUD_TOKEN, undefined, 'denied provider decryption does not revive prior/personal token');
+  assert.equal((await config(machine.KUBECONFIG)).contexts.length, 2);
+  await fs.rm(path.join(temporary, 'deny-provider'));
+  assert.equal((await first.run('direnv reload')).HCLOUD_TOKEN, 'SYNTHETIC-providers/a/token');
+  await first.enter(installation);
   const cacheRoot = path.dirname(path.dirname(one.KUBECONFIG));
   const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 300000)'], { stdio: 'ignore' });
   gcChildren.push(live);
@@ -175,7 +335,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   await fs.symlink(untouched, path.join(symlinkSlot, 'kubeconfig'));
   const directoryLink = path.join(cacheRoot, `session-${absentPID}-${randomBytes(16).toString('hex')}`);
   await fs.symlink(unrelatedSlot, directoryLink);
-  await first.run('direnv reload; eval "$(direnv export bash)"');
+  await first.run('direnv reload');
   await assert.rejects(fs.stat(orphanSlot), { code: 'ENOENT' }, 'confirmed absent owner is collected');
   assert.ok((await fs.stat(livingSlot)).isDirectory(), 'old live slot is not age-collected');
   assert.ok((await fs.stat(deniedSlot)).isDirectory(), 'live or permission-denied PID is not collected');
@@ -190,12 +350,16 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal(path.basename(missingState.KUBECONFIG), 'disabled');
   assert.equal(missingState.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'), 'SSH does not require a Kubernetes session token');
   const missingRefusal = spawnSync('kubectl', ['get', '--raw=/version', '--request-timeout=1s'], {
-    env: { ...environment, ...missingState }, encoding: 'utf8' });
+    env: missingState, encoding: 'utf8' });
   assert.match(missingRefusal.stderr, /context.*not found.*__base_access_disabled__/);
-  const invalidState = await missing.run('export BARTL_SHELL_SESSION="../escape"; direnv reload; eval "$(direnv export bash)"');
+  const missingHelm = spawnSync('helm', ['list'], { env: missingState, encoding: 'utf8' });
+  assert.notEqual(missingHelm.status, 0);
+  assert.match(missingHelm.stderr, /context.*__base_access_disabled__/);
+  assert.doesNotMatch(missingHelm.stderr, /localhost:8080|connect:|dial tcp/);
+  const invalidState = await missing.run('export BARTL_SHELL_SESSION="../escape"; direnv reload');
   assert.equal(path.basename(invalidState.KUBECONFIG), 'disabled');
   assert.equal(invalidState.BARTL_SHELL_SESSION, '../escape', 'invalid caller input is not overwritten');
-  const deadState = await missing.run(`export BARTL_SHELL_SESSION=${quote(`${absentPID}-${randomBytes(16).toString('hex')}`)}; direnv reload; eval "$(direnv export bash)"`);
+  const deadState = await missing.run(`export BARTL_SHELL_SESSION=${quote(`${absentPID}-${randomBytes(16).toString('hex')}`)}; direnv reload`);
   assert.equal(path.basename(deadState.KUBECONFIG), 'disabled', 'an absent owner PID cannot activate a slot');
   assert.deepEqual((await config(two.KUBECONFIG)).contexts.length, 2);
   const readOnlyTemp = path.join(temporary, 'read-only-temp');
@@ -209,7 +373,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
     assert.equal(failed.KUBECONFIG, installation, `${label}: directory-valued fail-closed target`);
     assert.equal(failed.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'));
     const refused = spawnSync('kubectl', ['get', '--raw=/version', '--request-timeout=1s'], {
-      env: { ...environment, ...failed }, encoding: 'utf8' });
+      env: failed, encoding: 'utf8' });
     assert.notEqual(refused.status, 0, label);
     assert.match(refused.stderr, /is a directory/, `${label}: native local refusal`);
     assert.doesNotMatch(refused.stderr, /localhost:8080|connect:|dial tcp/, label);
@@ -226,13 +390,13 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   active = await config(one.KUBECONFIG);
   assert.equal(active['current-context'], 'sample-production-b');
   assert.equal(active.contexts.find(item => item.name.endsWith('-b')).context.namespace, 'chosen');
-  await first.run('direnv reload; eval "$(direnv export bash)"');
+  await first.run('direnv reload');
   await first.enter(installation);
   assert.equal((await config(one.KUBECONFIG))['current-context'], 'sample-production-b');
   // Editing only a public input resets selection, not to the first cluster.
   record.clusters.a.kubeconfig.access.namespace = 'retained-default';
   await writeRecord();
-  await first.run('direnv reload; eval "$(direnv export bash)"');
+  await first.run('direnv reload');
   assert.equal((await config(one.KUBECONFIG))['current-context'], '__base_access_disabled__');
   const failureCases = [
     ['malformed inventory', async () => fs.writeFile(path.join(installation, 'installation.yaml'), '[broken')],
@@ -260,7 +424,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   for (const [label, change] of failureCases) {
     await resetAccess();
     await change();
-    const failed = await first.run('direnv reload; eval "$(direnv export bash)"');
+    const failed = await first.run('direnv reload');
     assert.equal(failed.KUBECONFIG, one.KUBECONFIG, label);
     assert.equal(failed.PASSWORD_STORE_DIR, '/dev/null', `${label}\n${first.diagnostics()}`);
     assert.equal(failed.KUBE_CONTEXT, undefined, label);
@@ -268,20 +432,20 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
       `${label}: SSH remains independent of Kubernetes credentials, but inventory must parse`);
     if (label === 'denied decryption') {
       const ssh = spawnSync('ssh', ['-F', failed.BARTL_SSH_CONFIG, '-G', 'c1n1'], {
-        env: { ...environment, ...failed }, encoding: 'utf8' });
+        env: failed, encoding: 'utf8' });
       assert.equal(ssh.status, 0, ssh.stderr);
       assert.match(ssh.stdout, /^hostname 192\.0\.2\.10$/m, 'agent-based SSH alias remains usable without pass');
     }
     assert.deepEqual((await config(one.KUBECONFIG)).contexts, [], `${label}: previous access file invalidated`);
     const refused = spawnSync('kubectl', ['get', '--raw=/version', '--request-timeout=1s'], {
-      env: { ...environment, ...failed }, encoding: 'utf8' });
+      env: failed, encoding: 'utf8' });
     assert.notEqual(refused.status, 0, label);
     assert.match(refused.stderr, /context.*(not found|does not exist).*__base_access_disabled__/, label);
     assert.doesNotMatch(refused.stderr, /localhost:8080|connect:|dial tcp/, label);
     await fs.rm(path.join(temporary, 'deny'), { force: true });
     if (label === 'missing pass') await first.run(`export PATH=${quote(environment.PATH)}`);
     await resetAccess();
-    const recovered = await first.run('direnv reload; eval "$(direnv export bash)"');
+    const recovered = await first.run('direnv reload');
     assert.equal(recovered.KUBECONFIG, one.KUBECONFIG, `${label}: retry`);
     assert.equal((await config(one.KUBECONFIG)).contexts.length, 2, `${label}: profiles restored`);
   }
@@ -310,11 +474,11 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   const disabledPath = path.join(cacheRoot, 'disabled');
   await fs.rm(disabledPath);
   await fs.symlink(personal, disabledPath);
-  const tampered = await missing.run('direnv reload; eval "$(direnv export bash)"');
+  const tampered = await missing.run('direnv reload');
   assert.notEqual(tampered.KUBECONFIG, disabledPath, 'an unsafe disabled-cache path is never exported');
   assert.deepEqual((await config(tampered.KUBECONFIG)).contexts, []);
   const tamperedRefusal = spawnSync('kubectl', ['get', '--raw=/version', '--request-timeout=1s'], {
-    env: { ...environment, ...tampered }, encoding: 'utf8' });
+    env: tampered, encoding: 'utf8' });
   assert.match(tamperedRefusal.stderr, /context.*not found.*__base_access_disabled__/);
   assert.equal(await fs.readFile(personal, 'utf8'), personalBeforeTamper, 'cache symlink target is not changed');
   assert.ok((await fs.lstat(disabledPath)).isSymbolicLink());
@@ -333,10 +497,10 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.ok(Buffer.byteLength(JSON.stringify(record)) > 200000, 'realistic CA bundle exceeds a single native argument limit');
   await writeRecord();
   await first.enter(installation);
-  await second.run('direnv reload; eval "$(direnv export bash)"');
+  await second.run('direnv reload');
   await first.run('kubectx sample-production-a >/dev/null; kubens -f first-inline >/dev/null');
   await second.run('kubectx sample-production-b >/dev/null; kubens -f second-inline >/dev/null');
-  await first.run('direnv reload; eval "$(direnv export bash)"');
+  await first.run('direnv reload');
   assert.equal((await config(one.KUBECONFIG))['current-context'], 'sample-production-a');
   assert.equal((await config(two.KUBECONFIG))['current-context'], 'sample-production-b');
   assert.equal((await config(one.KUBECONFIG)).contexts.find(c => c.name.endsWith('-a')).context.namespace, 'first-inline');
@@ -345,20 +509,22 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.match(nativeSSH, /stricthostkeychecking ask/);
   assert.match(nativeSSH, /userknownhostsfile .*\.ssh\/known_hosts/);
   assert.match(nativeSSH, /identityfile .*administrator.pub/);
+  assert.match(nativeSSH, /^identitiesonly yes$/m);
+  assert.match(nativeSSH, /^addkeystoagent false$/m, 'native SSH does not add or replace agent identities');
   assert.doesNotMatch(command('env', ['-u', 'BARTL_SSH_CONFIG', 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']), /hostname 192.0.2.10/);
   assert.equal(await fs.readFile(path.join(installation, 'applications/app/repository/ca.crt'), 'utf8'),
     await fs.readFile(path.join(installation, 'applications/other/repository/ca.crt'), 'utf8'));
   await assert.rejects(fs.access(path.join(installation, 'applications/app/protected/ssh_known_hosts')));
   await assert.rejects(fs.access(path.join(installation, 'clusters/a/base/known_hosts')));
   await fs.writeFile(path.join(temporary, 'deny'), '');
-  const deniedInline = await first.run('direnv reload; eval "$(direnv export bash)"');
+  const deniedInline = await first.run('direnv reload');
   assert.deepEqual((await config(deniedInline.KUBECONFIG)).contexts, []);
   assert.equal(deniedInline.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'));
   assert.match(command('env', [`BARTL_SSH_CONFIG=${deniedInline.BARTL_SSH_CONFIG}`, 'ssh', '-G', '-F', deniedInline.BARTL_SSH_CONFIG, 'c1n1']), /hostname 192.0.2.10/);
   await fs.rm(path.join(temporary, 'deny'));
   await fs.rm(path.join(installation, 'administrator.pub'));
   await fs.rm(path.join(installation, 'clusters/a/base/ssh.config'));
-  await first.run('direnv reload; eval "$(direnv export bash)"');
+  await first.run('direnv reload');
   assert.match(command('ssh', ['-G', '-F', path.join(installation, 'clusters/a/base/ssh.config'), 'a-node1']), /hostname 192.0.2.10/);
   for (const invalidAccess of [
     { ...record.clusters.a.kubeconfig.access, namespace: false },
@@ -368,7 +534,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
     const saved = record.clusters.a.kubeconfig.access;
     record.clusters.a.kubeconfig.access = invalidAccess;
     await writeRecord();
-    const refused = await first.run('direnv reload; eval "$(direnv export bash)"');
+    const refused = await first.run('direnv reload');
     assert.deepEqual((await config(refused.KUBECONFIG)).contexts, [], 'invalid inline access fails closed');
     assert.equal(refused.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'), 'SSH survives invalid Kubernetes inputs');
     record.clusters.a.kubeconfig.access = saved;
@@ -376,22 +542,22 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   const savedSSH = record.sshAccess;
   delete record.sshAccess;
   await writeRecord();
-  await first.run('direnv reload; eval "$(direnv export bash)"');
+  await first.run('direnv reload');
   assert.doesNotMatch(command('env', [`BARTL_SSH_CONFIG=${path.join(installation, 'ssh.config')}`, 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']),
     /hostname 192.0.2.10/, 'removing inventory bindings clears generated SSH aliases');
   record.sshAccess = savedSSH;
   record.sshAccess.endpoints.guest.aliases = 'c1n1';
   await writeRecord();
-  const invalidSSH = await first.run('direnv reload; eval "$(direnv export bash)"');
+  const invalidSSH = await first.run('direnv reload');
   assert.equal(invalidSSH.BARTL_SSH_CONFIG, undefined, 'malformed alias collection cannot expose SSH bindings');
   record.sshAccess.endpoints.guest.aliases = ['c1n1', 'a-node1'];
   await writeRecord();
-  await first.run('direnv reload; eval "$(direnv export bash)"');
+  await first.run('direnv reload');
   const generatedIdentity = path.join(installation, 'administrator.pub');
   const protectedBefore = await fs.readFile(personal, 'utf8');
   await fs.rm(generatedIdentity);
   await fs.symlink(personal, generatedIdentity);
-  const refusedSSH = await first.run('direnv reload; eval "$(direnv export bash)"');
+  const refusedSSH = await first.run('direnv reload');
   assert.equal(refusedSSH.BARTL_SSH_CONFIG, undefined, 'unsafe output cannot expose stale root SSH');
   assert.equal(await fs.readFile(personal, 'utf8'), protectedBefore, 'public projection must not follow symlink output');
   await fs.rm(generatedIdentity);
@@ -399,16 +565,23 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal(outside.KUBECONFIG, personal);
   assert.equal(outside.PASSWORD_STORE_DIR, '/personal/store');
   assert.equal(outside.BARTL_SSH_CONFIG, undefined);
+  for (const [key, value] of Object.entries({ ...targetInputs, ...operationInputs,
+    HCLOUD_CONFIG: environment.HCLOUD_CONFIG, KUBECTL_KUBERC: 'true',
+    GNUPGHOME: environment.GNUPGHOME, SSH_AUTH_SOCK: environment.SSH_AUTH_SOCK })) {
+    assert.equal(outside[key], value, `${key}: leaving restores caller environment`);
+  }
   for await (const entry of await fs.readdir(temporary, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !entry.parentPath.includes('base-k3s-')) continue;
     const bytes = await fs.readFile(path.join(entry.parentPath, entry.name), 'utf8');
     assert.ok(!bytes.includes('SYNTHETIC-NEVER-WRITE-THIS-TOKEN'));
     assert.ok(!bytes.includes('FORBIDDEN-EMBEDDED'));
+    assert.ok(!bytes.includes('SYNTHETIC-providers/'), 'provider tokens are not cached as public configuration');
   }
   assert.ok(!terminals.some(item => item.diagnostics().includes('SYNTHETIC-NEVER-WRITE-THIS-TOKEN')));
-  console.log('PASS: native public profiles, real two-shell direnv isolation, subdirectory/reload persistence, caller token inheritance, explicit package metadata, fail-closed validation/decryption, safe orphan GC and secret-free output.');
+  console.log('PASS: prepared interactive Bash/direnv, inherited target isolation, native TLS kubectl/Helm exec authentication, selected-provider scope/reload/switch/failure, two-shell and subdirectory selection, supplied SSH effective configuration, fail-closed access, conservative orphan GC and secret-free public output.');
 } finally {
   for (const item of terminals) item.close();
   for (const child of gcChildren) child.kill();
+  if (api) await new Promise(resolve => api.close(resolve));
   await fs.rm(temporary, { recursive: true, force: true });
 }

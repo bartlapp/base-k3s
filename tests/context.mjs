@@ -63,6 +63,21 @@ const record = {
   deployments: { restic: { instance: 'restic', cluster: 'a', namespace: 'backup', release: 'backup', package: 'restic' } },
 };
 try {
+  const providerDocumentation = await fs.readFile(new URL('../docs/hetzner.md', import.meta.url), 'utf8');
+  const registration = providerDocumentation.match(/```bash\n(export PROVIDER_ENTRY=hetzner\n[\s\S]*?)\n```/)[1];
+  const registrationValues = path.join(temporary, 'provider-registration.yaml');
+  for (const selected of [undefined, { environment: 'ACME_HETZNER_TOKEN' }, { file: '/supplied token' }]) {
+    await fs.writeFile(registrationValues, '{}');
+    const suppliedEnvironment = { ...environment, VALUES: registrationValues };
+    delete suppliedEnvironment.HETZNER_CREDENTIAL;
+    if (selected) suppliedEnvironment.HETZNER_CREDENTIAL = JSON.stringify(selected);
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-c', registration], {
+      env: suppliedEnvironment, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const registered = JSON.parse(command('yq', ['-o=json', '.providers.hetzner.credentials', registrationValues], temporary));
+    assert.deepEqual(registered, selected ?? { passEntry: 'providers/hetzner/token' },
+      'registration honors an explicitly selected source instead of replacing it with the default');
+  }
   await fs.mkdir(installation, { recursive: true });
   await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
   await selector(installation, await fs.readFile(new URL('../installation.envrc', import.meta.url), 'utf8'));
@@ -129,7 +144,8 @@ try {
   enter(a); noMachine(); assert.equal(environment.KUBE_CONTEXT, 'external-k3s');
   const nativeFile = path.join(a, 'base/kubeconfig');
   await assert.rejects(fs.access(nativeFile), 'pre-bootstrap activation does not invent cluster access');
-  assert.equal(environment.KUBECONFIG, nativeFile);
+  assert.equal(JSON.parse(await fs.readFile(environment.KUBECONFIG, 'utf8'))['current-context'], '__base_access_disabled__',
+    'missing native access fails closed instead of client-go localhost fallback');
   await fs.mkdir(path.dirname(nativeFile), { recursive: true });
   const supplied = JSON.stringify({ apiVersion: 'v1', kind: 'Config',
     clusters: [{ name: 'supplied', cluster: { server: 'https://supplied.example.invalid:6443' } }],
@@ -137,11 +153,30 @@ try {
     users: [{ name: 'supplied', user: { token: 'SYNTHETIC-SUPPLIED-ONLY' } }],
     'current-context': 'external-k3s' });
   await fs.writeFile(nativeFile, supplied, { mode: 0o600 });
+  enter(installation);
+  enter(a);
   assert.equal(command('kubectl', ['config', 'current-context'], a).trim(), 'external-k3s');
   enter(installation);
   enter(a);
   assert.equal(environment.KUBECONFIG, nativeFile, 'resumption selects the same supplied native file');
   assert.equal(await fs.readFile(nativeFile, 'utf8'), supplied, 'activation never rewrites supplied access');
+  for (const invalidNative of [
+    { ...JSON.parse(supplied), 'current-context': '' },
+    { ...JSON.parse(supplied), clusters: [{ name: 'supplied', cluster: {} }] },
+    { apiVersion: 'v1', kind: 'Config' },
+  ]) {
+    const bytes = JSON.stringify(invalidNative);
+    await fs.writeFile(nativeFile, bytes);
+    const disabled = JSON.parse(command('direnv', ['exec', a, process.execPath, '-e',
+      'console.log(JSON.stringify(process.env))'], a));
+    assert.notEqual(disabled.KUBECONFIG, nativeFile, 'incomplete native configuration cannot enable fallback');
+    const refused = spawnSync('kubectl', ['get', '--raw=/version', '--request-timeout=1s'], { env: disabled, encoding: 'utf8' });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /context.*not found.*__base_access_disabled__/);
+    assert.doesNotMatch(refused.stderr, /localhost:8080|connect:|dial tcp/);
+    assert.equal(await fs.readFile(nativeFile, 'utf8'), bytes, 'supplied files remain untouched even when invalid');
+  }
+  await fs.writeFile(nativeFile, supplied);
   enter(application); noMachine();
   assert.equal(environment.INSTANCE, 'restic');
   assert.equal(environment.NS, 'backup');
@@ -150,11 +185,14 @@ try {
   noMachine();
   assert.equal(environment.CLUSTER_ID, undefined);
   assert.equal(environment.DEPLOYMENT, undefined);
-  assert.equal(environment.KUBECONFIG, '/dev/null');
+  assert.equal(JSON.parse(await fs.readFile(environment.KUBECONFIG, 'utf8'))['current-context'], '__base_access_disabled__');
   enter(temporary); assert.equal(environment.KUBECONFIG, '/prior/kubeconfig');
   const invalidMachine = path.join(a, 'base');
   await selector(invalidMachine, 'source_env ../.envrc\nload_hetzner\n');
-  assert.notEqual(spawnSync('direnv', ['exec', invalidMachine, 'env'], { env: environment, encoding: 'utf8' }).status, 0);
+  const invalidMachineState = JSON.parse(command('direnv', ['exec', invalidMachine, process.execPath, '-e',
+    'console.log(JSON.stringify(process.env))'], invalidMachine));
+  assert.equal(invalidMachineState.HCLOUD_TOKEN, undefined, 'wrong provider publishes disabled provider access rather than rolling back');
+  assert.equal(invalidMachineState.PROVIDER, undefined);
   for (const [directory, loader] of [
     [path.join(h, 'wrong-proxmox'), 'load_proxmox'],
     [path.join(a, 'wrong-proxmox'), 'load_proxmox'],
@@ -163,7 +201,14 @@ try {
     [path.join(multi, 'hetzner'), 'load_hetzner'],
   ]) {
     await selector(directory, `source_env ../.envrc\n${loader}\n`);
-    assert.notEqual(spawnSync('direnv', ['exec', directory, 'env'], { env: environment, encoding: 'utf8' }).status, 0, directory);
+    if (loader === 'load_hetzner') {
+      const state = JSON.parse(command('direnv', ['exec', directory, process.execPath, '-e',
+        'console.log(JSON.stringify(process.env))'], directory));
+      assert.equal(state.HCLOUD_TOKEN, undefined, directory);
+      assert.equal(state.PROVIDER, undefined, directory);
+    } else {
+      assert.notEqual(spawnSync('direnv', ['exec', directory, 'env'], { env: environment, encoding: 'utf8' }).status, 0, directory);
+    }
   }
   const wrongCluster = path.join(h, 'applications/restic');
   await selector(wrongCluster, 'source_env ../../.envrc\nload_deployment restic\n');

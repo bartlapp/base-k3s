@@ -165,6 +165,8 @@ Enter the selected directory at the next prompt. Verify its retained `KUBE_CONTE
 
 Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) for interactive Kubernetes and native SSH, or [package operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#package-operation) for application work. This recipe owns provider maintenance, selector reconstruction and access preparation below; do not repeat provisioning to resume an installation.
 
+Once the workstation is prepared, use ordinary `cd` and the normal direnv prompt hook. The installation loader replaces inherited Kubernetes/password-store access and clears native Helm/Kubernetes target and authentication overrides, including kubectl preferences that can inject flags. It leaves the selected GPG identity, SSH agent and native operation preferences unchanged; Helm registry/cache configuration remains available for artifact acquisition. Leaving the installation restores the caller's environment.
+
 <a id="if-your-public-ip-changed"></a>
 
 ### If your administrative address changed
@@ -173,7 +175,7 @@ For Hetzner, [update the administrator IPv4 allowance](docs/hetzner.md#if-your-p
 
 ### Machine administration
 
-Select the recorded cluster's `base/` directory for provider administration, then wait for the next prompt. Its selector calls `load_hetzner` or `load_proxmox`; Proxmox scope selects the retained node, SSH config/host and observed VMID. Return to cluster scope for the common K3s procedure. Native explicit SSH remains available without the workstation's global alias Include:
+Select the recorded cluster's `base/` directory for provider administration, then wait for the next prompt. Its selector calls `load_hetzner` or `load_proxmox`; Hetzner scope binds [only the selected provider's credentials](docs/hetzner.md#selected-provider-access), while Proxmox scope selects the retained node, SSH config/host and observed VMID. Return to cluster scope for the common K3s procedure. Native explicit SSH remains available without the workstation's global alias Include:
 
 ```bash
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1"
@@ -194,6 +196,8 @@ export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"
 ```
 
 Set `credentials.passStore` to the installation's sibling pass-store directory name. For every participating cluster, retain its full `kubeconfig.context`, `observed.api.endpoint`, inline `kubeconfig.access.certificateAuthorityData` (base64 PEM certificates), optional `access.namespace` and `access.interactiveMode` (`Never` by default, or `IfAvailable`), and `kubeconfig.credential.passEntry` naming encrypted `client.authentication.k8s.io/v1` `ExecCredential` JSON. `Always` is unsupported. Inline `access` and `credential.passEntry` are a required pair for pass-backed access. Public inputs live directly in `installation.yaml`. A context-only record is valid before bootstrap or for an independently supplied native kubeconfig at `clusters/<id>/base/kubeconfig`.
+
+A supplied native file must already have a selected context and server; the loader never modifies it. Before bootstrap, with missing/incomplete native access, or before choosing a public profile, native clients receive an explicit disabled context rather than `/dev/null`, which would permit client-go's default-target fallback.
 
 ### Retain first or existing native access
 
@@ -359,7 +363,7 @@ Run `node tests/inventory.mjs` for native DNS01 issuer/webhook and PVC rendering
 
 Run `node tests/naming.mjs` for both providers' customer-prefixed names, later cluster numbers, unchanged retained names, guest-hostname checks and the explicit K3s node-name argument. It executes the recipe transformations and stubbed hostname handoffs without infrastructure access.
 
-Run `node tests/profiles.mjs` for public profile projection, synthetic pass/ExecCredential validation, real two-interactive-shell direnv isolation, native kubectx/kubens mutation and subdirectory/reload persistence, missing-token and fail-closed kubectl refusal, and conservative live/orphan-slot collection. It needs the tools above, native kubectl, kubectx and kubens, but contacts no service and uses no real credentials.
+Run `node tests/profiles.mjs` for public profile projection, synthetic pass/ExecCredential validation, real two-interactive-shell direnv isolation, native kubectx/kubens mutation and subdirectory/reload persistence, inherited target isolation, selected-provider credential scope/reload/failure, fail-closed kubectl refusal, and conservative live/orphan-slot collection. It additionally needs native kubectl, kubectx, kubens, Helm, hcloud, jq and OpenSSL. Kubernetes/Helm authentication is exercised against an isolated localhost TLS fixture with synthetic credentials; SSH effective configuration is inspected without connecting. These checks use no live infrastructure, personal configuration changes or real credentials.
 
 ## License
 
