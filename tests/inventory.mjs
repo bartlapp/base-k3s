@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -206,14 +206,40 @@ try {
   assert.equal(retained.sshAccess.endpoints['proxmox-administration'].knownHostsFile, undefined);
 
   // Execute the native public YAML snippets with synthetic pass, never a real store.
-  const dnsSources = [['Base', docs.split('### Retain the supplied DNS credential\n')[1].split('\n### ')[0]]];
+  const baseDNS = docs.split('### Retain the supplied DNS credential\n')[1].split('\n### ')[0];
+  const nativeDNSBlocks = [...baseDNS.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
+  const dnsSources = [['Base', baseDNS]];
   if (process.env.JOURNEY_FILE) {
     const journey = readFileSync(process.env.JOURNEY_FILE, 'utf8');
-    dnsSources.push(['Journey', journey.split('### Prepare the certificate credential\n')[1].split('\n### ')[0]]);
+    const journeyDNS = journey.split('### Prepare the certificate credential\n')[1].split('\n### ')[0];
+    assert.match(journeyDNS, /#retain-the-supplied-dns-credential/);
+    assert.match(journeyDNS, /existing binding.*skip.*collection\/registration\/retention/);
+    dnsSources.push(['Journey', journeyDNS]);
+    // The creation block must work before direnv activation, using only the
+    // same WORK_DIR/VALUES interface that public package procedures consume.
+    const creation = [...journey.split('## 3. Create the installation and secrets repositories\n')[1]
+      .split('\n## ')[0].matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
+    const creationRoot = join(temporary, 'creation-example');
+    const created = spawnSync('bash', ['-c', `set -euo pipefail\n${creation}
+      test "$VALUES" = "$WORK_DIR/installation.yaml"
+      test "$PWD" = "$WORK_DIR"
+      test "$PASSWORD_STORE_DIR" = "$(dirname "$WORK_DIR")/fixture-secrets"
+    `], { env: { ...process.env, GMBH_REPO: dirname(dirname(dirname(process.env.JOURNEY_FILE))),
+      WORK_DIR: creationRoot, CUSTOMER_ID: 'fixture', INSTALLATION_ID: 'fixture',
+      BASE_DOMAIN: 'example.invalid' }, encoding: 'utf8' });
+    assert.equal(created.status, 0, created.stderr);
+    const createdRecord = yaml(join(creationRoot, 'installation.yaml'));
+    assert.equal(createdRecord.customer, 'fixture');
+    assert.equal(createdRecord.installation, 'fixture');
+    assert.equal(createdRecord.credentials.passStore, 'fixture-secrets');
+    assert.equal(createdRecord.dns.root, 'example.invalid');
     // Resume a supplied-only installation, retaining its first infrastructure
     // provider before executing the literal public cluster-definition block.
     const providerSection = journey.split('## 4. Retain supplied provider access\n')[1].split('\n## ')[0];
-    const providerScript = [...providerSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
+    const providerBlocks = [...providerSection.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
+    const tokenInput = providerBlocks.find(script => script.includes('HETZNER_ACME_TOKEN'));
+    const providerScript = providerBlocks.find(script => script.includes('strenv(PROVIDER_ENTRY)'));
+    assert.ok(tokenInput && providerScript, 'provider input is selected at its consuming handoff');
     const provisionSection = journey.split('### Provision only missing clusters\n')[1].split('\n### ')[0];
     const selectProvider = [...provisionSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
     assert.match(provisionSection, /#4-retain-supplied-provider-access/);
@@ -235,6 +261,7 @@ try {
     const validateProviderFixture = process.env.BARTL_VALIDATOR
       ? (await import(pathToFileURL(process.env.BARTL_VALIDATOR).href)).validateInstallation : null;
     const savedEnv = { ...env };
+    if (validateProviderFixture) assert.deepEqual(validateProviderFixture(createdRecord), { valid: true, errors: [] });
     const fixture = {
       schemaVersion: 1, dns: { root: 'example.invalid' },
       customer: 'supplied-customer', installation: 'supplied-installation',
@@ -260,7 +287,8 @@ try {
     env.VALUES = providerInventory;
     env.PROVIDER_ENTRY = 'customer-cloud'; // Deliberately not the example "hetzner".
     env.HETZNER_PROJECT = 'selected-project';
-    env.HCLOUD_TOKEN = 'synthetic-project-token';
+    env.HETZNER_ACME_TOKEN = 'synthetic-project-token';
+    delete env.HCLOUD_TOKEN;
     env.CUSTOMER_ID = fixture.customer;
     env.INSTALLATION_ID = fixture.installation;
     env.NEW_CLUSTER_ID = 'cluster-2';
@@ -282,7 +310,7 @@ try {
     }\n`;
     writeFileSync(providerInventory, JSON.stringify(fixture));
     if (validateProviderFixture) assert.deepEqual(validateProviderFixture(fixture), { valid: true, errors: [] });
-    const firstProvider = run(mockProviderPass + providerScript + selectProvider + defineCluster + activateProvider);
+    const firstProvider = run(mockProviderPass + tokenInput + providerScript + selectProvider + defineCluster + activateProvider);
     assert.equal(firstProvider.status, 0, firstProvider.stderr);
     const withProvider = yaml(providerInventory);
     if (validateProviderFixture) assert.deepEqual(validateProviderFixture(withProvider), { valid: true, errors: [] });
@@ -297,7 +325,7 @@ try {
     });
     assert.equal(readFileSync(suppliedAccess, 'utf8'), nativeSuppliedAccess);
     const tokenFile = join(env.PASSWORD_STORE_DIR, 'providers/customer-cloud/token.gpg');
-    assert.equal(readFileSync(tokenFile, 'utf8'), env.HCLOUD_TOKEN);
+    assert.equal(readFileSync(tokenFile, 'utf8'), env.HETZNER_ACME_TOKEN);
     const beforeReuse = readFileSync(providerInventory, 'utf8');
     env.HCLOUD_TOKEN = 'must-not-replace-existing-token';
     const reusedProvider = run(mockProviderPass + providerScript + activateProvider);
@@ -336,9 +364,9 @@ try {
   const beforeDNS = structuredClone(retained);
   for (const [source, dnsSection] of dnsSources) {
     const dnsBlocks = [...dnsSection.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
-    assert.equal(dnsBlocks.length, source === 'Journey' ? 2 : 3,
-      `${source}: registration/retention and independent retrieval`);
-    const retrievalScript = dnsBlocks.at(-1);
+    assert.equal(dnsBlocks.length, source === 'Journey' ? 1 : 3,
+      `${source}: only new-key collection belongs to the Journey; Base owns retention/retrieval`);
+    const retrievalScript = nativeDNSBlocks[2];
     const store = join(temporary, `${source}-protected-store`);
     mkdirSync(store);
     env.PASSWORD_STORE_DIR = store;
@@ -368,12 +396,13 @@ try {
         *) return 1 ;;
       esac
     }\n`;
-    // Journey reads the supplied key interactively; feed only this synthetic input.
-    const registerScript = source === 'Journey'
-      ? `{ ${dnsBlocks[0]}\n} < <(printf '%s\\n' "$SUPPLIED_RUNTIME_KEY")`
-      : dnsBlocks[0];
-    const retentionScript = source === 'Journey' ? registerScript : dnsBlocks[1];
-    const registeredDNS = run(mockPass + registerScript + (source === 'Journey' ? '' : '\n' + retentionScript));
+    // Execute the Journey's actual input block followed by its public owner.
+    const collectScript = source === 'Journey'
+      ? `{ ${dnsBlocks[0]}\n} < <(printf '%s\\n' "$SUPPLIED_RUNTIME_KEY")\n`
+      : '';
+    const registerScript = collectScript + nativeDNSBlocks[0];
+    const retentionScript = nativeDNSBlocks[1];
+    const registeredDNS = run(mockPass + registerScript + '\n' + retentionScript);
     assert.equal(registeredDNS.status, 0, `${source}: ${registeredDNS.stderr}`);
     retained = yaml(values);
     const canonical = { type: 'hostingde', scope: { zone: env.DNS_ZONE }, credentials: { passEntry: env.DNS_PASS_ENTRY } };
@@ -383,30 +412,30 @@ try {
     const encryptedEntry = join(store, `${env.DNS_PASS_ENTRY}.gpg`);
     assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
     const registeredBeforeReplay = readFileSync(values, 'utf8');
-    assert.equal(run(mockPass + retentionScript).status === 0, source !== 'Journey',
-      `${source}: standalone retention checks identical bytes; whole creation refuses an existing binding`);
+    assert.equal(run(mockPass + retentionScript).status, 0,
+      `${source}: the owning retention procedure checks identical bytes without replacing them`);
     assert.equal(readFileSync(values, 'utf8'), registeredBeforeReplay);
     env.HOSTINGDE_API_KEY = 'different-synthetic-value';
     env.SUPPLIED_RUNTIME_KEY = env.HOSTINGDE_API_KEY;
     assert.notEqual(run(mockPass + retentionScript).status, 0,
       `${source}: a different key cannot overwrite the retained one`);
-    if (source === 'Journey') {
-      // Exercise the combined procedure's actual existing-entry comparison, not
-      // only its earlier refusal of an existing provider binding.
-      const unregistered = structuredClone(retained);
-      delete unregistered.providers[env.DNS_PROVIDER_ENTRY];
-      writeFileSync(values, JSON.stringify(unregistered));
-      assert.notEqual(run(mockPass + registerScript).status, 0,
-        'Journey: a new binding cannot replace different encrypted bytes');
-      assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
-      writeFileSync(values, JSON.stringify(unregistered));
-      env.SUPPLIED_RUNTIME_KEY = env.EXPECTED_RUNTIME_KEY;
-      assert.equal(run(mockPass + registerScript).status, 0,
-        'Journey: a new binding may retain the already-identical encrypted entry');
-      writeFileSync(values, registeredBeforeReplay);
-    }
+    // The owner must also preserve existing encrypted bytes when registering a
+    // previously absent reference, not merely reject a duplicate provider ID.
+    const unregistered = structuredClone(retained);
+    delete unregistered.providers[env.DNS_PROVIDER_ENTRY];
+    writeFileSync(values, JSON.stringify(unregistered));
+    assert.notEqual(run(mockPass + registerScript + '\n' + retentionScript).status, 0,
+      `${source}: a new binding cannot replace different encrypted bytes`);
+    assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
+    writeFileSync(values, JSON.stringify(unregistered));
+    env.SUPPLIED_RUNTIME_KEY = env.EXPECTED_RUNTIME_KEY;
+    env.HOSTINGDE_API_KEY = env.EXPECTED_RUNTIME_KEY;
+    assert.equal(run(mockPass + registerScript + '\n' + retentionScript).status, 0,
+      `${source}: a new binding may retain the already-identical encrypted entry`);
+    writeFileSync(values, registeredBeforeReplay);
     assert.equal(readFileSync(encryptedEntry, 'utf8'), env.EXPECTED_RUNTIME_KEY);
     delete env.HOSTINGDE_API_KEY; // Fresh-shell retrieval must not depend on supplied bytes.
+    delete env.SUPPLIED_RUNTIME_KEY; // Existing bindings skip Journey's input prompt.
     const registeredRecord = readFileSync(values, 'utf8');
     for (const cluster of ['cluster-1', 'cluster-2', 'cluster-3', 'cluster-1']) {
       env.CLUSTER_ID = cluster;
@@ -439,6 +468,8 @@ try {
     writeFileSync(values, JSON.stringify(retained));
     assert.notEqual(run(mockPass + retrievalScript).status, 0, `${source}: wrong provider type rejected`);
     writeFileSync(values, registeredRecord);
+    env.SUPPLIED_RUNTIME_KEY = env.EXPECTED_RUNTIME_KEY;
+    env.HOSTINGDE_API_KEY = env.EXPECTED_RUNTIME_KEY;
     assert.notEqual(run(mockPass + registerScript).status, 0, `${source}: existing registration cannot be overwritten`);
   }
   retained = beforeDNS;
