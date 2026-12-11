@@ -149,7 +149,7 @@ After a guest reboot, readiness can precede container recovery. Check actual app
 
 ### Retain access and continue
 
-Creation is complete. In a fresh Bash shell, follow [Work with an existing cluster](../README.md#work-with-an-existing-cluster) to check that retained access works without the creation shell's exported targets. Stop here for a base-only installation.
+Creation is complete. In a fresh Bash shell, follow the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) to check retained access without the creation shell's exported targets. Stop here for a base-only installation.
 
 For a selected application, hand over the actual cluster directory and shared `installation.yaml`; enter cluster scope, not `base/`, before following its README, for example [Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md). Prepare certificates separately below, or supply existing TLS Secrets. Packages own their Secret bindings, credentials and backups.
 

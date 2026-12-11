@@ -224,7 +224,15 @@ Continue at the next prompt with [Install K3s](k3s.md#install-k3s). The cluster 
 
 ## If your public IP changed
 
-Start in the [prepared cluster directory](../README.md#work-with-an-existing-cluster). Supply the selected Hetzner project's `HCLOUD_TOKEN`, enter machine scope and continue at the next prompt:
+From the retained installation, select the recorded cluster to administer:
+
+```bash
+yq -r '.clusters | keys | .[]' "$VALUES"
+read -r -p 'Cluster key: ' CLUSTER_ID
+cd "$WORK_DIR/clusters/$CLUSTER_ID"
+```
+
+Wait for the next prompt. Supply the selected Hetzner project's `HCLOUD_TOKEN`, enter machine scope and continue at the next prompt:
 
 ```bash
 cd "$CLUSTER_WORK_DIR"
@@ -250,7 +258,7 @@ hcloud firewall describe "$FIREWALL_ID" --output json |
 hcloud firewall describe "$FIREWALL_ID"
 ```
 
-Require TCP 22/6443 to allow only your new IPv4/32. Return to cluster scope with `cd ..`, then continue at the next prompt with [Connect](../README.md#connect).
+Require TCP 22/6443 to allow only your new IPv4/32. Return to cluster scope with `cd ..`, then continue at the next prompt with the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation).
 
 ## Remove the selected cluster
 

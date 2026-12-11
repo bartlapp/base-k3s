@@ -8,7 +8,7 @@ For changes to this recipe or its context tools, start at [repository instructio
 
 - [Prerequisites](#prerequisites)
 - [Create a cluster](#get-the-base-recipe)
-- [Work with an existing cluster](#work-with-an-existing-cluster)
+- [Daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation)
 - [Follow Kubernetes events](#follow-kubernetes-events)
 - [Remove a cluster](#remove-the-selected-cluster)
 
@@ -101,6 +101,8 @@ After provider preparation, follow [the common K3s procedure](docs/k3s.md#instal
 
 For a fresh checkout, retain the reviewed root `.envrc` as executable delivery code and `installation.yaml` as configuration authority. Enter the root and wait for activation; public SSH/trust and per-shell Kubernetes configuration derive there. If cluster/base/deployment selectors were not retained, prepare them from the record below before using those directories. This creates only local selectors, not infrastructure. Do not ignore the root `.envrc` in Git.
 
+The root `.envrc` supplies `load_cluster` and `load_deployment`. Cluster selectors source the root and select a cluster key; deployment selectors source their cluster selector and select a deployment key. The loader validates membership and directory identity, then exports `CLUSTER_ID`, `KUBE_CONTEXT`, `DEPLOYMENT`, `INSTANCE`, `NS`, `RELEASE`, `PACKAGE`, `PACKAGE_VERSION`, `CHART_REF`, `INSTALL_DIR` and `CHART`. Returning to cluster scope clears deployment metadata; installation scope clears package cluster metadata. Public-profile interactive context and namespace are independent of these explicit command targets.
+
 Select one recorded cluster; commands refuse existing selectors instead of overwriting local work:
 
 ```bash
@@ -161,41 +163,23 @@ Enter the selected directory at the next prompt. Verify its retained `KUBE_CONTE
 
 ## Work with an existing cluster
 
-In a fresh Bash shell with direnv enabled, enter the prepared cluster directory:
-
-```bash
-cd "$HOME/bartl/acme/acme-installation/clusters/cluster-1"
-```
-
-Continue at the next prompt.
+Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) for interactive Kubernetes and native SSH, or [package operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#package-operation) for application work. This recipe owns provider maintenance, selector reconstruction and access preparation below; do not repeat provisioning to resume an installation.
 
 <a id="if-your-public-ip-changed"></a>
 
 ### If your administrative address changed
 
-For Hetzner, [update the administrator IPv4 allowance](docs/hetzner.md#if-your-public-ip-changed). For Proxmox, check whether the new address is still within the admitted networks; [guest admission maintenance](docs/proxmox.md#check-and-maintain-guest-admission) owns any approved policy change. Return to cluster scope before connecting below.
+For Hetzner, [update the administrator IPv4 allowance](docs/hetzner.md#if-your-public-ip-changed). For Proxmox, check whether the new address is still within the admitted networks; [guest admission maintenance](docs/proxmox.md#check-and-maintain-guest-admission) owns any approved policy change.
 
-### Connect
+### Machine administration
+
+Select the recorded cluster's `base/` directory for provider administration, then wait for the next prompt. Its selector calls `load_hetzner` or `load_proxmox`; Proxmox scope selects the retained node, SSH config/host and observed VMID. Return to cluster scope for the common K3s procedure. Native explicit SSH remains available without the workstation's global alias Include:
 
 ```bash
-kubectl --context "$KUBE_CONTEXT" get nodes
-kubectl --context "$KUBE_CONTEXT" get svc
 ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1"
 ```
 
-Run `exit` to return from the VM shell to the workstation before selecting another prepared cluster:
-
-```bash
-cd "$WORK_DIR/clusters/cluster-2"
-```
-
-Return to installation scope when finished:
-
-```bash
-cd "$WORK_DIR"
-```
-
-Without public profiles, installation scope clears the Kubernetes target. With public profiles enabled, the installation's contexts remain available there; directory selectors supply explicit package metadata without changing the interactive context or namespace. Leaving the installation restores the shell's previous environment; it does not revoke credentials.
+Run `exit` in the VM shell to return to the workstation before changing scope.
 
 ## Enable public Kubernetes profiles
 
@@ -259,21 +243,7 @@ unset PUBLIC_ACCESS
 direnv reload
 ```
 
-Continue at the next prompt. Enter the installation root and choose the interactive target explicitly:
-
-```bash
-cd "$WORK_DIR"
-```
-
-At the next prompt:
-
-```bash
-kubectx                         # Native kubectx/kubens can use fzf.
-kubens
-kubectl get nodes
-```
-
-Require the intended cluster's nodes through the newly selected context. Remove the now-unneeded first-access plaintext kubeconfig after this check (`rm -- "$SOURCE_KUBECONFIG"`); it is not a third authority. Do not copy the generated terminal kubeconfig back into the installation. On resumption, reuse the retained access inputs and encrypted ExecCredential; do not repeat credential creation.
+Continue at the next prompt, then follow [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) from installation root. Require the intended cluster's nodes through the newly selected context. Only after that check, remove the now-unneeded first-access plaintext kubeconfig (`rm -- "$SOURCE_KUBECONFIG"`); it is not a third authority. Do not copy the generated terminal kubeconfig back into the installation. On resumption reuse the retained access inputs and encrypted ExecCredential, not this preparation procedure.
 
 ### Selection, reload and failures
 
@@ -292,6 +262,22 @@ On activation the loader validates inline public access and decrypts every refer
 Retain public authentication identities and endpoint connection metadata in `installation.yaml`. `sshAccess.identities.<name>` contains `publicKey` and installation-relative `publicKeyFile`; optional `privateKeyFile` selects an independently retained local key. Omit it for an existing authorized SSH agent: native `IdentityFile` points to the generated public key with `IdentitiesOnly yes`. No key is created or copied.
 
 Each `sshAccess.endpoints.<name>` explicitly selects `owner: {kind: provider|vm, id: ...}`, `aliases`, `host`, `user`, optional `port`, `identity` and installation-relative `configFile`. Keep guest aliases such as `c1n1` and `cluster-1-node1` on the same endpoint. Use `clusters/<cluster>/base/ssh.config` for guest configs so package procedures keep their normal `-F "$CLUSTER_WORK_DIR/ssh.config"` interface. Provider administration uses its explicitly selected endpoint/config, never guessed DNS.
+
+The root alias projection uses native conditional bindings such as the following. Actual addresses, login and identity paths derive from the retained endpoint, not these illustrative values:
+
+```sshconfig
+Match originalhost c1n1 exec "test \"$BARTL_SSH_CONFIG\" = \"/home/operator/bartl/acme/acme-installation/ssh.config\""
+    HostName 192.0.2.10
+    User debian
+    IdentityFile /home/operator/bartl/acme/acme-installation/administrator.pub
+    IdentitiesOnly yes
+    AddKeysToAgent no
+    StrictHostKeyChecking ask
+    ProxyCommand none
+Match all
+```
+
+Each alias's `ProxyCommand none` precedes the workstation fallback; `Match all` ends its conditional scope.
 
 Activation derives public authentication key files, endpoint configs and installation-scoped VM bindings in root `ssh.config`, independently of pass decryption. Keep the workstation's explicitly reviewed Include and final alias fallback from the [native SSH setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh); `BARTL_SSH_CONFIG` selects this installation's root file. Provider endpoints are available only through their explicit native `-F` config, not global aliases. SSH therefore remains available when Kubernetes authentication is refused. Generated configs use `StrictHostKeyChecking ask` and normal OpenSSH known-hosts defaults, including the operator's `~/.ssh/known_hosts`. Follow the linked Operator manual's global TOFU procedure for interactive first contact after matching the intended endpoint and resource. Subsequent changed-key protection remains in force. Do not retain host keys in inventory, export extra copies, override known-hosts files or pin host-key algorithms. Batch checks use `BatchMode=yes` and `StrictHostKeyChecking=yes` after this interactive bootstrap.
 
