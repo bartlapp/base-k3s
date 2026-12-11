@@ -562,15 +562,16 @@ yq -o=json '.' "$VALUES" | jq -e --arg cluster "$CLUSTER_ID" --arg vm "$VM_ID" '
   (.clusters[$cluster].nodes | keys) == [$vm] and
   all((.clusters // {} | to_entries[] | select(.key != $cluster) | .value);
     ((.nodes // {} | has($vm)) | not) and
-    all((.observed.firewalls // {} | .[]); ((.attachedVms // [] | index($vm)) == null))) and
+    all((.observed.firewalls // {} | .[]); all((.attachedVms // [])[]; . != $vm))) and
   all((.protectedInputs // {} | .[]);
     . as $input |
-    if ($scope | index($input.owner)) != null
-    then all(($input.consumers // [])[]; . as $consumer | ($scope | index($consumer)) != null)
+    if ($scope | map(select(.kind == $input.owner.kind and .id == $input.owner.id)) | length) > 0
+    then all(($input.consumers // [])[]; . as $consumer |
+      ($scope | map(select(.kind == $consumer.kind and .id == $consumer.id)) | length) > 0)
     else true end) and
   all((.operations.recovery.handoffs // {} | .[] | select(.retirementMethod == "ordinary-stop"));
     .source as $source |
-    if ($retired | contains([$source])) then
+    if ($retired | map(select(. == $source)) | length) > 0 then
       $record.deployments[$source] as $deployment |
       $record.clusters[$deployment.cluster] as $sourceCluster |
       $deployment.observed != null and $sourceCluster.kubeconfig.context != null and
@@ -604,13 +605,15 @@ yq -i '
   ([{"kind": "cluster", "id": strenv(CLUSTER_ID)}, {"kind": "vm", "id": strenv(VM_ID)}] +
     ($retired | map({"kind": "deployment", "id": .}))) as $scope |
   del(.sshAccess.endpoints[] | select(.owner.kind == "vm" and .owner.id == strenv(VM_ID))) |
-  del(.protectedInputs[] | select(.owner as $owner | $scope | contains([$owner]))) |
-  del(.protectedInputs[].consumers[] | select(. as $consumer | $scope | contains([$consumer]))) |
+  del(.protectedInputs[] | select(.owner as $owner |
+    $scope | map(select(.kind == $owner.kind and .id == $owner.id)) | length > 0)) |
+  del(.protectedInputs[].consumers[] | select(. as $consumer |
+    $scope | map(select(.kind == $consumer.kind and .id == $consumer.id)) | length > 0)) |
   del(.protectedInputs[].consumers | select(length == 0)) |
-  del(.storage[] | select(.deployment as $id | $retired | contains([$id]))) |
+  del(.storage[] | select(.deployment as $id | $retired | map(select(. == $id)) | length > 0)) |
   del(.tls[] | select(.cluster == strenv(CLUSTER_ID))) |
-  del(.operations.deployments[] | select(key as $id | $retired | contains([$id]))) |
-  (.operations.recovery.handoffs[] | select(.source as $id | $retired | contains([$id]))) |=
+  del(.operations.deployments[] | select(key as $id | $retired | map(select(. == $id)) | length > 0)) |
+  (.operations.recovery.handoffs[] | select(.source as $id | $retired | map(select(. == $id)) | length > 0)) |=
     (.source as $source | $record.deployments[$source] as $deployment |
       $record.clusters[$deployment.cluster] as $cluster |
       .disposedSource = ({
@@ -619,15 +622,15 @@ yq -i '
         "package": $deployment.package, "context": ($cluster.kubeconfig.context // null),
         "api": ($cluster.observed.api.endpoint // null), "observed": ($deployment.observed // null)
       } | with_entries(select(.value != null)))) |
-  del(.operations.recovery.handoffs[].target | select(.deployment as $id | $retired | contains([$id]))) |
+  del(.operations.recovery.handoffs[].target | select(.deployment as $id | $retired | map(select(. == $id)) | length > 0)) |
   [(.operations.recovery.handoffs // {} | to_entries | .[] |
     select(.value.disposedSource != null) |
     {"instance": .key, "point": .value.point, "source": .value.source})] as $preserved |
   (.operations.recovery.points | select(. != null)) |= with_entries(
     .key as $instance | .value |= with_entries(select(
       .key as $point | .value.deployment as $source |
-      (($retired | contains([$source]) | not) or
-        ($preserved | contains([{"instance": $instance, "point": $point, "source": $source}])))))) |
+      (($retired | map(select(. == $source)) | length == 0) or
+        ($preserved | map(select(.instance == $instance and .point == $point and .source == $source)) | length > 0))))) |
   del(.operations.deployments | select(length == 0), .operations.recovery.handoffs | select(length == 0),
     .operations.recovery.points | select(length == 0), .operations.recovery | select(length == 0),
     .operations | select(length == 0)) |

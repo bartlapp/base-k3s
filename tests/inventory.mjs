@@ -594,6 +594,169 @@ try {
     const originalRecord = readFileSync(removalValues, 'utf8');
     assert.notEqual(runRemoval(`${guard}\n${cleanup}`).status, 0, `${provider}: ordinary-stop needs source observation`);
     assert.equal(readFileSync(removalValues, 'utf8'), originalRecord);
+    // B's literal source IDs are prefixes of C's replacement IDs. A remains independent.
+    const prefixed = removalFixture();
+    prefixed.vms['vm-10'] = structuredClone(prefixed.vms['vm-1']);
+    prefixed.vms['vm-10'].configuration.name = 'acme-c10n1';
+    prefixed.clusters['cluster-10'] = structuredClone(prefixed.clusters['cluster-1']);
+    prefixed.clusters['cluster-10'].nodes = { 'vm-10': { role: 'server' } };
+    prefixed.sshAccess.endpoints['guest-10'] = {
+      ...structuredClone(prefixed.sshAccess.endpoints['guest-1']),
+      owner: { kind: 'vm', id: 'vm-10' }, aliases: ['c10n1'], host: '192.0.2.10',
+      configFile: 'clusters/cluster-10/ssh.config',
+    };
+    prefixed.tls['issuer-10'] = { ...structuredClone(prefixed.tls['issuer-1']), cluster: 'cluster-10' };
+    for (const [cluster, context, host] of [
+      ['cluster-1', 'B', '192.0.2.1'], ['cluster-10', 'C', '192.0.2.10'],
+    ]) {
+      prefixed.clusters[cluster].kubeconfig = { context };
+      prefixed.clusters[cluster].observed = { api: { endpoint: `https://${host}:6443` } };
+    }
+    delete prefixed.deployments['app-1'];
+    prefixed.storage['state-1'].deployment = 'keycloak';
+    prefixed.storage['state-1'].name = 'extra-state';
+    prefixed.protectedInputs['input-1'].consumers = [{ kind: 'deployment', id: 'keycloak' }];
+    prefixed.protectedInputs['only-retiring-consumer'].consumers = [{ kind: 'deployment', id: 'keycloak' }];
+    prefixed.operations = { deployments: {}, recovery: { points: {}, handoffs: {} } };
+    const sourceTargets = [
+      ['keycloak', 'keycloak-replacement'], ['forgejo', 'forgejo-replacement'], ['paperless', 'paperless-replacement'],
+    ];
+    for (const [index, [source, target]] of sourceTargets.entries()) {
+      prefixed.services[source] = {};
+      prefixed.deployments[source] = {
+        instance: source, package: 'app', cluster: 'cluster-1', namespace: source, release: source,
+        observed: observed(10 + index * 4),
+      };
+      prefixed.deployments[target] = {
+        ...structuredClone(prefixed.deployments[source]), cluster: 'cluster-10',
+        observed: observed(12 + index * 4),
+      };
+      for (const id of [source, target]) {
+        prefixed.operations.deployments[id] = { maintenance: true };
+        prefixed.storage[id] = { deployment: id, name: 'state', size: '1Gi', accessModes: ['ReadWriteOnce'] };
+        prefixed.protectedInputs[id] = {
+          owner: { kind: 'deployment', id }, purpose: 'deployment-owned fixture',
+          credential: { environment: 'FIXTURE' }, consumers: [{ kind: 'deployment', id }],
+        };
+      }
+      prefixed.operations.recovery.points[source] = {
+        selected: { deployment: source, snapshot: 'unselected-prefix-snapshot' },
+        'selected-long': { deployment: source, snapshot: 'selected-snapshot' },
+        target: { deployment: target, snapshot: 'target-snapshot' },
+      };
+      prefixed.operations.recovery.handoffs[source] = {
+        ...structuredClone(recovery.operations.recovery.handoffs.app),
+        source, point: 'selected-long', intendedTarget: target,
+        target: { ...structuredClone(recovery.operations.recovery.handoffs.app.target), deployment: target },
+      };
+    }
+    prefixed.protectedInputs['input-10'] = {
+      ...structuredClone(prefixed.protectedInputs['input-1']),
+      owner: { kind: 'cluster', id: 'cluster-10' }, consumers: [{ kind: 'deployment', id: 'keycloak-replacement' }],
+    };
+    prefixed.protectedInputs['vm-owned-b'] = {
+      purpose: 'VM-owned fixture', credential: { environment: 'FIXTURE' }, owner: { kind: 'vm', id: 'vm-1' },
+    };
+    prefixed.protectedInputs['vm-owned-c'] = {
+      ...structuredClone(prefixed.protectedInputs['vm-owned-b']), owner: { kind: 'vm', id: 'vm-10' },
+    };
+    prefixed.protectedInputs.shared.consumers = [
+      { kind: 'vm', id: 'vm-1' }, { kind: 'vm', id: 'vm-10' }, { kind: 'vm', id: 'vm-2' },
+      { kind: 'cluster', id: 'cluster-1' }, { kind: 'cluster', id: 'cluster-10' },
+      { kind: 'deployment', id: 'keycloak' }, { kind: 'deployment', id: 'keycloak-replacement' },
+      { kind: 'service', id: 'keycloak' },
+    ];
+    // Same ID but a different kind is not a retiring deployment owner or consumer.
+    prefixed.protectedInputs['service-owned'] = {
+      purpose: 'service-owned fixture', credential: { environment: 'FIXTURE' },
+      owner: { kind: 'service', id: 'keycloak' }, consumers: [
+        { kind: 'deployment', id: 'keycloak-replacement' }, { kind: 'service', id: 'keycloak' },
+      ],
+    };
+    validRemoval(prefixed);
+    for (const [cluster, vm, owner, consumer] of [
+      ['cluster-10', 'vm-10', { kind: 'vm', id: 'vm-10' }, { kind: 'vm', id: 'vm-1' }],
+      ['cluster-10', 'vm-10', { kind: 'cluster', id: 'cluster-10' }, { kind: 'cluster', id: 'cluster-1' }],
+      ['cluster-10', 'vm-10', { kind: 'deployment', id: 'keycloak-replacement' }, { kind: 'deployment', id: 'keycloak' }],
+      ['cluster-1', 'vm-1', { kind: 'deployment', id: 'keycloak' }, { kind: 'deployment', id: 'keycloak-replacement' }],
+      ['cluster-1', 'vm-1', { kind: 'deployment', id: 'keycloak' }, { kind: 'service', id: 'keycloak' }],
+    ]) {
+      const shared = structuredClone(prefixed);
+      shared.protectedInputs.collision = { owner, consumers: [consumer], purpose: 'shared-prefix fixture',
+        credential: { environment: 'FIXTURE' } };
+      validRemoval(shared);
+      removalEnv.CLUSTER_ID = cluster;
+      removalEnv.VM_ID = vm;
+      const before = JSON.stringify(shared);
+      writeFileSync(removalValues, before);
+      rmSync(providerLog, { force: true });
+      assert.notEqual(runRemoval(`${guard}\nprintf deleted > '${providerLog}'\n${cleanup}`).status, 0,
+        `${provider}: exact owner/consumer tuple must block surviving prefix consumer`);
+      assert.equal(existsSync(providerLog), false);
+      assert.equal(readFileSync(removalValues, 'utf8'), before);
+    }
+    // The guard must not demand B's provenance when only prefixed C targets retire.
+    const incompleteB = structuredClone(prefixed);
+    delete incompleteB.deployments.keycloak.observed;
+    delete incompleteB.clusters['cluster-1'].kubeconfig;
+    removalEnv.CLUSTER_ID = 'cluster-10';
+    removalEnv.VM_ID = 'vm-10';
+    writeFileSync(removalValues, JSON.stringify(incompleteB));
+    assert.equal(runRemoval(guard).status, 0, `${provider}: guard checks exact retiring sources only`);
+    writeFileSync(removalValues, JSON.stringify(prefixed));
+    for (const [stage, cluster, vm] of [['C', 'cluster-10', 'vm-10'], ['B', 'cluster-1', 'vm-1'], ['A', 'cluster-2', 'vm-2']]) {
+      removalEnv.CLUSTER_ID = cluster;
+      removalEnv.VM_ID = vm;
+      const result = runRemoval(`${guard}\n${cleanup}`);
+      assert.equal(result.status, 0, `${provider}: C -> B -> A, ${stage}: ${result.stderr}`);
+      const after = yaml(removalValues);
+      validRemoval(after);
+      if (stage === 'C') {
+        for (const [section, keys] of [
+          ['clusters', ['cluster-1', 'cluster-2']], ['vms', ['vm-1', 'vm-2']],
+          ['deployments', ['keycloak', 'forgejo', 'paperless', 'app-2']],
+          ['storage', ['keycloak', 'forgejo', 'paperless', 'state-1', 'state-2']],
+          ['tls', ['issuer-1', 'issuer-2']], ['protectedInputs', ['keycloak', 'forgejo', 'paperless', 'input-1', 'vm-owned-b']],
+        ]) for (const key of keys) {
+          assert.equal(JSON.stringify(after[section][key]), JSON.stringify(prefixed[section][key]),
+            `${provider}: ${section}.${key} remains byte-for-byte identical`);
+        }
+        assert.deepEqual(after.sshAccess.endpoints['guest-1'], prefixed.sshAccess.endpoints['guest-1']);
+        assert.equal(after.sshAccess.endpoints['guest-10'], undefined);
+        for (const [source, target] of sourceTargets) {
+          const expected = structuredClone(prefixed.operations.recovery.handoffs[source]);
+          delete expected.target;
+          assert.deepEqual(after.operations.recovery.handoffs[source], expected);
+          assert.deepEqual(after.operations.recovery.points[source], {
+            selected: prefixed.operations.recovery.points[source].selected,
+            'selected-long': prefixed.operations.recovery.points[source]['selected-long'],
+          });
+          assert.deepEqual(after.operations.deployments[source], prefixed.operations.deployments[source]);
+          for (const section of ['deployments', 'storage', 'protectedInputs']) assert.equal(after[section][target], undefined);
+          assert.equal(after.operations.deployments[target], undefined);
+        }
+        assert.equal(after.protectedInputs['input-10'], undefined);
+        assert.equal(after.protectedInputs['vm-owned-c'], undefined);
+        assert.deepEqual(after.protectedInputs.shared.consumers, prefixed.protectedInputs.shared.consumers.filter(
+          ref => !['vm-10', 'cluster-10', 'keycloak-replacement'].includes(ref.id)));
+        assert.deepEqual(after.protectedInputs['service-owned'].consumers, [{ kind: 'service', id: 'keycloak' }]);
+      } else {
+        for (const [source] of sourceTargets) {
+          const handoff = after.operations.recovery.handoffs[source];
+          assert.equal(handoff.disposedSource.cluster, 'cluster-1');
+          assert.deepEqual(handoff.disposedSource.observed, prefixed.deployments[source].observed);
+          assert.deepEqual(after.operations.recovery.points[source], {
+            'selected-long': prefixed.operations.recovery.points[source]['selected-long'],
+          }, `${provider}: preserve the exact selected point, not its key prefix`);
+        }
+        assert.ok(after.protectedInputs['service-owned'], 'same ID, different owner kind survives');
+      }
+    }
+    const allRemoved = yaml(removalValues);
+    assert.deepEqual(allRemoved.clusters ?? {}, {});
+    assert.deepEqual(allRemoved.vms ?? {}, {});
+    removalEnv.CLUSTER_ID = 'cluster-1';
+    removalEnv.VM_ID = 'vm-1';
     if (validateInstallation) {
       // The opt-in shared validator rejects each dangling reference omitted by the old recipe.
       for (const path of ['ssh', 'owner', 'consumer', 'storage', 'tls']) {
