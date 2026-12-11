@@ -210,6 +210,128 @@ try {
   if (process.env.JOURNEY_FILE) {
     const journey = readFileSync(process.env.JOURNEY_FILE, 'utf8');
     dnsSources.push(['Journey', journey.split('### Prepare the certificate credential\n')[1].split('\n### ')[0]]);
+    // Resume a supplied-only installation, retaining its first infrastructure
+    // provider before executing the literal public cluster-definition block.
+    const providerSection = journey.split('## 4. Retain supplied provider access\n')[1].split('\n## ')[0];
+    const providerScript = [...providerSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
+    const provisionSection = journey.split('### Provision only missing clusters\n')[1].split('\n### ')[0];
+    const selectProvider = [...provisionSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
+    assert.match(provisionSection, /#4-retain-supplied-provider-access/);
+    const hetzner = readFileSync(new URL('../docs/hetzner.md', import.meta.url), 'utf8');
+    const defineSection = hetzner.split('## Define the new cluster\n')[1].split('\n## ')[0];
+    const defineCluster = [...defineSection.matchAll(/```bash\n([\s\S]*?)```/g)][1][1];
+    const accessSection = hetzner.split('## Create the VM with Hetzner\n')[1];
+    const verifySelectedAccess = [...accessSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
+    env.BASE_LOADER = new URL('../installation.envrc', import.meta.url).pathname;
+    const activateProvider = `
+      cd "$WORK_DIR"
+      watch_file() { :; }
+      log_error() { printf '%s\\n' "$*" >&2; }
+      source "$BASE_LOADER"
+      load_cluster "$NEW_CLUSTER_ID"
+      load_hetzner
+      ${verifySelectedAccess}
+    `;
+    const validateProviderFixture = process.env.BARTL_VALIDATOR
+      ? (await import(pathToFileURL(process.env.BARTL_VALIDATOR).href)).validateInstallation : null;
+    const savedEnv = { ...env };
+    const fixture = {
+      schemaVersion: 1, dns: { root: 'example.invalid' },
+      customer: 'supplied-customer', installation: 'supplied-installation',
+      credentials: { passStore: 'supplied-secrets' },
+      clusters: { 'cluster-1': { management: 'external', ownership: 'external',
+        kubeconfig: { context: 'supplied-context' }, observed: { api: { endpoint: 'https://192.0.2.10:6443' } } } },
+      providers: {},
+    };
+    env.WORK_DIR = join(temporary, 'supplied-installation');
+    mkdirSync(env.WORK_DIR);
+    env.PASSWORD_STORE_DIR = join(temporary, fixture.credentials.passStore);
+    mkdirSync(env.PASSWORD_STORE_DIR);
+    const providerInventory = join(env.WORK_DIR, 'installation.yaml');
+    const suppliedAccess = join(env.WORK_DIR, 'supplied-native-kubeconfig');
+    const nativeSuppliedAccess = JSON.stringify({
+      apiVersion: 'v1', kind: 'Config', 'current-context': 'supplied-context',
+      contexts: [{ name: 'supplied-context', context: { cluster: 'supplied', user: 'supplied' } }],
+      clusters: [{ name: 'supplied', cluster: { server: 'https://192.0.2.10:6443',
+        'certificate-authority-data': 'Zml4dHVyZQ==' } }],
+      users: [{ name: 'supplied', user: { token: 'synthetic-supplied-token' } }],
+    });
+    writeFileSync(suppliedAccess, nativeSuppliedAccess);
+    env.VALUES = providerInventory;
+    env.PROVIDER_ENTRY = 'customer-cloud'; // Deliberately not the example "hetzner".
+    env.HETZNER_PROJECT = 'selected-project';
+    env.HCLOUD_TOKEN = 'synthetic-project-token';
+    env.CUSTOMER_ID = fixture.customer;
+    env.INSTALLATION_ID = fixture.installation;
+    env.NEW_CLUSTER_ID = 'cluster-2';
+    env.NEW_VM_ID = 'vm-2';
+    env.CLUSTER_LOCATION = 'hel1';
+    env.CLUSTER_SERVER_TYPE = 'cpx32';
+    env.PASS_LOG = join(temporary, 'hetzner-pass.log');
+    writeFileSync(env.PASS_LOG, '');
+    const mockProviderPass = `pass() {
+      printf '%s %s\\n' "$1" "\${@: -1}" >> "$PASS_LOG"
+      case "$1" in
+        show) test "\${DENY_PROVIDER_ACCESS:-0}" != 1 || return 1; cat "$PASSWORD_STORE_DIR/$2.gpg" ;;
+        insert)
+          yq -e '.providers[strenv(PROVIDER_ENTRY)] == null and .clusters[strenv(NEW_CLUSTER_ID)] == null' "$VALUES" >/dev/null || return 1
+          mkdir -p "$(dirname "$PASSWORD_STORE_DIR/$3.gpg")"; cat > "$PASSWORD_STORE_DIR/$3.gpg"
+          ;;
+        *) return 1 ;;
+      esac
+    }\n`;
+    writeFileSync(providerInventory, JSON.stringify(fixture));
+    if (validateProviderFixture) assert.deepEqual(validateProviderFixture(fixture), { valid: true, errors: [] });
+    const firstProvider = run(mockProviderPass + providerScript + selectProvider + defineCluster + activateProvider);
+    assert.equal(firstProvider.status, 0, firstProvider.stderr);
+    const withProvider = yaml(providerInventory);
+    if (validateProviderFixture) assert.deepEqual(validateProviderFixture(withProvider), { valid: true, errors: [] });
+    assert.equal(withProvider.customer, fixture.customer);
+    assert.equal(withProvider.installation, fixture.installation);
+    assert.deepEqual(withProvider.credentials, fixture.credentials);
+    assert.deepEqual(withProvider.clusters['cluster-1'], fixture.clusters['cluster-1']);
+    assert.equal(withProvider.vms['vm-2'].provider, 'customer-cloud');
+    assert.deepEqual(withProvider.providers['customer-cloud'], {
+      type: 'hetzner', scope: { project: 'selected-project' },
+      credentials: { passEntry: 'providers/customer-cloud/token' },
+    });
+    assert.equal(readFileSync(suppliedAccess, 'utf8'), nativeSuppliedAccess);
+    const tokenFile = join(env.PASSWORD_STORE_DIR, 'providers/customer-cloud/token.gpg');
+    assert.equal(readFileSync(tokenFile, 'utf8'), env.HCLOUD_TOKEN);
+    const beforeReuse = readFileSync(providerInventory, 'utf8');
+    env.HCLOUD_TOKEN = 'must-not-replace-existing-token';
+    const reusedProvider = run(mockProviderPass + providerScript + activateProvider);
+    assert.equal(reusedProvider.status, 0, `existing access needs no supplied token: ${reusedProvider.stderr}`);
+    assert.equal(readFileSync(providerInventory, 'utf8'), beforeReuse, 'reuse preserves the exact record');
+    assert.equal(readFileSync(tokenFile, 'utf8'), 'synthetic-project-token');
+    delete env.HCLOUD_TOKEN;
+    assert.equal(run(mockProviderPass + providerScript + activateProvider).status, 0, 'resumption retrieves access without bootstrap environment');
+    env.HCLOUD_TOKEN = 'must-not-replace-existing-token';
+    env.DENY_PROVIDER_ACCESS = '1';
+    assert.notEqual(run(mockProviderPass + providerScript + activateProvider).status, 0, 'unavailable retained access stops');
+    assert.equal(readFileSync(providerInventory, 'utf8'), beforeReuse);
+    assert.equal(readFileSync(tokenFile, 'utf8'), 'synthetic-project-token');
+    delete env.DENY_PROVIDER_ACCESS;
+    env.HETZNER_PROJECT = 'wrong-project';
+    assert.notEqual(run(mockProviderPass + providerScript).status, 0, 'project mismatch is not a new registration');
+    assert.equal(readFileSync(providerInventory, 'utf8'), beforeReuse);
+    env.HETZNER_PROJECT = 'selected-project';
+    const invalidProvider = structuredClone(withProvider);
+    invalidProvider.providers['customer-cloud'].credentials = {};
+    writeFileSync(providerInventory, JSON.stringify(invalidProvider));
+    const beforeInvalid = readFileSync(providerInventory, 'utf8');
+    assert.notEqual(run(mockProviderPass + providerScript + activateProvider).status, 0, 'invalid binding stops without replacement');
+    assert.equal(readFileSync(providerInventory, 'utf8'), beforeInvalid);
+    writeFileSync(providerInventory, JSON.stringify(fixture));
+    const beforeConflictingEntry = readFileSync(providerInventory, 'utf8');
+    assert.notEqual(run(mockProviderPass + providerScript).status, 0,
+      'an absent binding cannot replace different encrypted bytes');
+    assert.equal(readFileSync(providerInventory, 'utf8'), beforeConflictingEntry,
+      'a new provider is recorded only after successful encrypted readback');
+    assert.equal(readFileSync(tokenFile, 'utf8'), 'synthetic-project-token');
+    assert.equal(readFileSync(env.PASS_LOG, 'utf8').split('\n').filter(line => line.startsWith('insert ')).length, 1);
+    for (const key of Object.keys(env)) delete env[key];
+    Object.assign(env, savedEnv);
   }
   const beforeDNS = structuredClone(retained);
   for (const [source, dnsSection] of dnsSources) {
