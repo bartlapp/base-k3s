@@ -477,7 +477,7 @@ For an independently supplied certificate, skip issuer and Certificate creation.
 
 ## Check renewal and endpoint adoption
 
-cert-manager schedules renewal. To deliberately exercise it, use [cmctl](https://cert-manager.io/docs/reference/cmctl/) from the workstation with the same application variables and validating client trust. The endpoint check requires curl 7.88 or newer with a TLS backend supporting `--write-out '%{certs}'` (OpenSSL, GnuTLS, Schannel or Rustls); inspect `curl --version` before requesting renewal. If unavailable, stop and arrange a compatible workstation curl explicitly; do not install tools automatically or fall back to an unsupported backend. Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Record the current leaf serial in the shell, then request renewal:
+cert-manager schedules renewal. To deliberately exercise it, use the [prepared workstation's cmctl](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#cert-manager-administration-and-renewal-tests) with the same application variables and validating client trust. The endpoint check requires curl 7.88 or newer with a TLS backend supporting `--write-out '%{certs}'` (OpenSSL, GnuTLS, Schannel or Rustls); inspect `curl --version` before requesting renewal. If unavailable, stop and arrange a compatible workstation curl explicitly; do not install tools automatically or fall back to an unsupported backend. Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Record the current leaf serial in the shell, then request renewal:
 
 ```bash
 set -euo pipefail
