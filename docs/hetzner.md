@@ -114,16 +114,9 @@ hcloud ssh-key describe "$SSH_KEY_NAME"
 
 Confirm that the provider and file fingerprints match. Reuse that provider key; missing access does not authorize creating a replacement key or selecting another identity.
 
-For an existing authorized SSH agent, use the public file as the native identity selector:
+Use the prepared workstation's authorized SSH agent and defaults. Verify the approved fingerprint is available with `ssh-add -E md5 -l`; do not select an arbitrary agent key or generate a client public-key selector. For deliberately independent private-key access instead, set `SSH_PRIVATE_KEY_FILE` to the approved existing absolute path and verify its fingerprint with `ssh-keygen -E md5 -lf "$SSH_PRIVATE_KEY_FILE"`.
 
-```bash
-export SSH_IDENTITY_FILE="$SSH_PUBLIC_KEY_FILE"
-ssh-add -L | ssh-keygen -E md5 -lf -
-```
-
-Require the selected fingerprint in the agent. This authenticates as that key's owner, not as a separate identity for the process running SSH. No private key is exported. If using an independently retained private-key file instead, set `SSH_IDENTITY_FILE` to its absolute path and verify its fingerprint with `ssh-keygen -E md5 -lf "$SSH_IDENTITY_FILE"`.
-
-The creation block below installs the selected operator key. If additional administrators were approved, also match their public keys to registered provider keys and repeat `--ssh-key` for each of those names in `hcloud server create`. Keep `SSH_PUBLIC_KEY_FILE` and `SSH_IDENTITY_FILE` specific to the executing operator.
+The creation block installs the approved operator public key on the server. If additional administrators were approved, also match their public keys to registered provider keys and repeat `--ssh-key` for each of those names in `hcloud server create`.
 
 Inspect the selected size/location and confirm that the derived server name `$VM_NAME` is unused:
 
@@ -176,25 +169,18 @@ Continue at the next prompt to load the observed IDs. If creation succeeded but 
 
 ## Prepare SSH access
 
-On the workstation, configure SSH with your administrator identity and normal OpenSSH known-hosts defaults:
+On the workstation, derive the address and inspect the retained provider resource:
 
 ```bash
+export HOST SSH_USER=root
 HOST=$(yq -er '.vms[strenv(VM_ID)].observed.primaryIPv4.address' "$VALUES")
 hcloud server describe "$ID"
-cat > "$CLUSTER_WORK_DIR/ssh.config" <<EOF
-Host $CLUSTER_ID-node1
-    HostName $HOST
-    User root
-    IdentityFile "$SSH_IDENTITY_FILE"
-    IdentitiesOnly yes
-    StrictHostKeyChecking ask
-EOF
 ```
 
-Compare the displayed ID, name and address with the record. Then connect interactively and accept the first presented host key using the [Operator manual's global TOFU procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh). Acceptance writes only to the operator's normal `~/.ssh/known_hosts`; do not export keys or retain extra trust files. Later connections reject unexplained changed keys, including after an address is reused:
+Compare the displayed ID, name and address with the record. Before connecting, complete [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), then continue here at the next prompt. The one root config uses the [Operator manual's installation TOFU defaults](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh): first contact automatically retains the presented key in `$WORK_DIR/known_hosts`; unexplained changed keys fail.
 
 ```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none "$CLUSTER_ID-node1" 'cloud-init status --wait'
+ssh -F "$WORK_DIR/ssh.config" -S none "$CLUSTER_ID-node1" 'cloud-init status --wait'
 ```
 
 SSH may not be ready immediately after creation. If the connection is refused or times out, inspect `hcloud server describe "$ID"` and `hcloud firewall describe "$FIREWALL_ID"`, allow the guest to finish booting and reconnect. Investigate authentication or host-key errors rather than resetting trust.
@@ -206,7 +192,7 @@ In the provider `base/` directory, after its [selected provider access](#selecte
 ```bash
 hcloud server describe "$ID"
 hcloud firewall describe "$FIREWALL_ID"
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" 'bash -se' <<'REMOTE'
+ssh -F "$WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" 'bash -se' <<'REMOTE'
 cat /etc/os-release
 dpkg --print-architecture
 lscpu
@@ -219,12 +205,12 @@ ip route
 getent ahostsv4 deb.debian.org
 curl --fail --silent --show-error --head https://get.k3s.io
 REMOTE
-test "$(ssh -F "$CLUSTER_WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
+test "$(ssh -F "$WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
 ```
 
 Require the recorded Debian 13 amd64 server, its expected address and selected compute/disk capacity. The dedicated firewall must be attached to this VM, with TCP 22/6443 restricted to the authorized administrator IPv4/32 and TCP 80/443 public in this profile. No other attached rule may expose the API. Confirm outbound DNS and HTTPS access for Debian packages, the pinned K3s installer, image registries and charts. Application-specific dependencies may need additional egress. Node-local disk capacity must cover the selected applications, image downloads and reconstruction staging; this VM provides no replicated storage or host-loss persistence.
 
-Retain the public authentication identity and connection metadata through [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), using `export SSH_USER=root`. Complete its reload and batch hostname check before K3s. Supply the approved public key at `SSH_PUBLIC_KEY_FILE`; do not create a replacement identity.
+The hostname check must match the retained VM before continuing to K3s. The approved public key supplied to provisioning remains on the VM; normal client authentication continues through the prepared workstation.
 
 ## Continue with K3s
 

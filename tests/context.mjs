@@ -103,26 +103,24 @@ try {
   assert.equal(environment.PVE_NODE, 'pve-example');
   assert.equal(environment.PVE_SSH_HOST, 'pve-lab');
   assert.equal(environment.PVE_SSH_CONFIG, '/independently retained/ssh/config');
-  record.providers.proxmox.credentials.file = 'proxmox-admin.config';
-  record.sshAccess = { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'proxmox.pub' } },
-    endpoints: { provider: { owner: { kind: 'provider', id: 'proxmox' }, aliases: ['pve-lab'],
-      host: '192.0.2.1', user: 'root', identity: 'admin',
-      configFile: 'proxmox-admin.config' } } };
+  record.providers.proxmox.credentials.file = 'ssh.config';
+  record.sshAccess = { endpoints: { provider: { owner: { kind: 'provider', id: 'proxmox' }, aliases: ['pve-lab'],
+      host: '192.0.2.1', user: 'root' } } };
   await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
   assert.equal(command('direnv', ['exec', proxmoxBase, 'bash', '-c', 'printf %s "$PVE_SSH_CONFIG"'], proxmoxBase),
-    path.join(installation, 'proxmox-admin.config'), 'relative provider config relocates with the installation');
+    path.join(installation, 'ssh.config'), 'root provider config relocates with the installation');
   enter(proxmoxBase);
-  const providerConfig = await fs.readFile(path.join(installation, 'proxmox-admin.config'), 'utf8');
+  const providerConfig = await fs.readFile(path.join(installation, 'ssh.config'), 'utf8');
   enter(installation);
-  record.sshAccess.identities.admin.publicKeyFile = '.envrc';
+  record.protectedInputs = { unsafe: { destination: { file: 'known_hosts' } } };
   await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
   enter(proxmoxBase);
   assert.equal(environment.CLUSTER_ID, 'p', 'disabled provider access is published without failing direnv and rolling back selection');
   for (const key of ['PVE_NODE', 'PVE_SSH_HOST', 'PVE_SSH_CONFIG', 'VMID']) assert.equal(environment[key], undefined,
     'failed public projection cannot re-export stale provider access or restore prior direnv state');
-  assert.equal(await fs.readFile(path.join(installation, 'proxmox-admin.config'), 'utf8'), providerConfig);
+  assert.equal(await fs.readFile(path.join(installation, 'ssh.config'), 'utf8'), providerConfig);
   enter(installation);
-  record.sshAccess.identities.admin.publicKeyFile = 'proxmox.pub';
+  delete record.protectedInputs;
   record.providers.proxmox.credentials.file = '/independently retained/ssh/config';
   await fs.writeFile(path.join(installation, 'installation.yaml'), JSON.stringify(record));
   enter(proxmoxBase);

@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 // Exercise recipe transformations and native command arguments in temporary
-// directories. No SSH, provider, package installation or guest operation runs.
+// directories. SSH config parsing runs without connections; no provider,
+// package installation or guest operation runs.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const text = fs.readFileSync(path.join(root, 'docs/proxmox.md'), 'utf8');
 const blocks = [...text.matchAll(/^```bash\n([\s\S]*?)^```\s*$/gm)].map(match => match[1]);
@@ -68,6 +69,34 @@ try {
     providers: { proxmox: { type: 'proxmox', scope: { node: 'pve-example', sshHost: 'pve-example' },
       credentials: { file: '/independent path/config' } } }, services: { retained: { note: 'keep' } } };
   fs.writeFileSync(values, JSON.stringify(initial));
+  // Supplied absolute configs bypass the workstation Include. Exercise every
+  // documented provider SSH prefix with native parsing, without connecting.
+  const providerCalls = [...text.matchAll(/\bssh [^\n]*?"\$PVE_SSH_HOST"/g)]
+    .map(match => match[0]).filter(command => command.includes('"$PVE_SSH_CONFIG"'));
+  assert.ok(providerCalls.length >= 30, 'cover provider registration, provisioning, maintenance and removal');
+  const knownHosts = path.join(installation, 'known_hosts');
+  fs.writeFileSync(knownHosts, 'retained installation trust\n');
+  const originalConfig = env.PVE_SSH_CONFIG;
+  for (const [file, trust] of [
+    [path.join(temporary, 'independently supplied config'), '/unrelated/provider/trust'],
+    [path.join(installation, 'ssh.config'), knownHosts],
+  ]) {
+    fs.writeFileSync(file, `Host *\n    UserKnownHostsFile "${trust}"\n    StrictHostKeyChecking no\n`);
+    env.PVE_SSH_CONFIG = file;
+    for (const command of providerCalls) {
+      assert.ok(command.includes(String.raw`-o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\""`),
+        `quote the single trust filename, including spaces: ${command}`);
+      const parsed = execute(command.startsWith('ssh -G ') ? command : command.replace(/^ssh /, 'ssh -G '));
+      assert.equal(parsed.status, 0, parsed.stderr);
+      assert.equal(parsed.stdout.split('\n').find(line => line.startsWith('userknownhostsfile ')),
+        `userknownhostsfile ${knownHosts}`, command);
+      assert.equal(parsed.stdout.split('\n').find(line => line.startsWith('stricthostkeychecking ')),
+        `stricthostkeychecking ${command.includes('StrictHostKeyChecking=yes') ? 'true' : 'accept-new'}`, command);
+    }
+  }
+  env.PVE_SSH_CONFIG = originalConfig;
+  assert.equal(readRecord().sshAccess, undefined, 'supplied-config operation requires no endpoint-retention ritual');
+  assert.equal(fs.readFileSync(knownHosts, 'utf8'), 'retained installation trust\n');
   stub('curl', 'printf "%s\\n" "$IMAGE_METADATA"');
   stub('direnv', 'test "$1" = allow');
   stub('ssh', 'while test "$#" -gt 0; do case "$1" in -F|-S|-o) shift 2;; *) shift; break;; esac; done\nexec bash -c "$*"');

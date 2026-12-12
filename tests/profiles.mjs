@@ -32,6 +32,7 @@ const operationInputs = {
   HELM_MAX_HISTORY: '17', HELM_BURST_LIMIT: '73', HELM_QPS: '23', HELM_DEBUG: 'false',
   HCLOUD_POLL_INTERVAL: '750ms', HCLOUD_QUIET: 'true',
   HELM_REGISTRY_CONFIG: path.join(temporary, 'registry.json'),
+  GIT_SSH_COMMAND: 'ssh -i /explicit/client-key -o StrictHostKeyChecking=yes',
 };
 const environment = { ...process.env, DIRENV_CONFIG: path.join(temporary, 'config'),
   XDG_DATA_HOME: path.join(temporary, 'data'), TMPDIR: `${temporary}/`,
@@ -152,7 +153,8 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
     env: { ...environment, PATH: withoutPass } }).status, 0, 'missing-pass fixture has no ambient pass fallback');
   const loader = await fs.readFile(new URL('../installation.envrc', import.meta.url), 'utf8');
   await selector(installation, loader);
-  await fs.writeFile(path.join(installation, 'ssh.config'), 'Host c1n1\n  HostName 192.0.2.10\n  User operator\n');
+  record.sshAccess = { endpoints: { guest: { owner: { kind: 'vm', id: 'guest' },
+    aliases: ['c1n1'], host: '192.0.2.10', user: 'operator' } } };
   record.providers = {};
   record.vms = {};
   for (const id of ['a', 'b']) {
@@ -477,7 +479,9 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
     credentials: { passStore: 'unavailable-store' } }));
   const failedSwitch = await first.enter(other);
   assert.equal(failedSwitch.KUBECONFIG, one.KUBECONFIG);
-  assert.equal(failedSwitch.BARTL_SSH_CONFIG, undefined, 'no previous-customer SSH fallback');
+  assert.equal(failedSwitch.BARTL_SSH_CONFIG, path.join(other, 'ssh.config'),
+    'SSH selects the new installation independently of denied Kubernetes credentials');
+  assert.notEqual(failedSwitch.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'), 'no previous-customer SSH fallback');
   assert.deepEqual((await config(one.KUBECONFIG)).contexts, []);
   assert.equal((await config(two.KUBECONFIG)).contexts.length, 2, 'failure does not invalidate another terminal');
   await first.enter(installation);
@@ -509,10 +513,8 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
     record.clusters[id].kubeconfig.access = { ...access(id),
       namespace: id === 'a' ? 'application' : 'backup' };
   }
-  record.sshAccess = { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'administrator.pub' } },
-    endpoints: { guest: { owner: { kind: 'vm', id: 'guest' }, aliases: ['c1n1', 'a-node1'],
-      host: '192.0.2.10', user: 'debian', identity: 'admin',
-      configFile: 'clusters/a/base/ssh.config' } } };
+  record.sshAccess = { endpoints: { guest: { owner: { kind: 'vm', id: 'guest' }, aliases: ['c1n1', 'a-node1'],
+      host: '192.0.2.10', user: 'debian' } } };
   record.certificateAuthorities = { repository: { certificates: Buffer.from(publicCA, 'base64').toString().repeat(400),
     files: ['applications/app/repository/ca.crt', 'applications/other/repository/ca.crt'] } };
   assert.ok(Buffer.byteLength(JSON.stringify(record)) > 200000, 'realistic CA bundle exceeds a single native argument limit');
@@ -527,11 +529,10 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal((await config(one.KUBECONFIG)).contexts.find(c => c.name.endsWith('-a')).context.namespace, 'first-inline');
   const nativeSSH = command('env', [`BARTL_SSH_CONFIG=${path.join(installation, 'ssh.config')}`, 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']);
   assert.match(nativeSSH, /hostname 192.0.2.10/);
-  assert.match(nativeSSH, /stricthostkeychecking ask/);
-  assert.match(nativeSSH, /userknownhostsfile .*\.ssh\/known_hosts/);
-  assert.match(nativeSSH, /identityfile .*administrator.pub/);
-  assert.match(nativeSSH, /^identitiesonly yes$/m);
-  assert.match(nativeSSH, /^addkeystoagent false$/m, 'native SSH does not add or replace agent identities');
+  assert.match(nativeSSH, /stricthostkeychecking accept-new/);
+  assert.ok(nativeSSH.includes(`userknownhostsfile ${path.join(installation, 'known_hosts')}`));
+  assert.doesNotMatch(nativeSSH, /identityfile .*administrator.pub/);
+  assert.match(nativeSSH, /^identitiesonly no$/m);
   assert.doesNotMatch(command('env', ['-u', 'BARTL_SSH_CONFIG', 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']), /hostname 192.0.2.10/);
   assert.equal(await fs.readFile(path.join(installation, 'applications/app/repository/ca.crt'), 'utf8'),
     await fs.readFile(path.join(installation, 'applications/other/repository/ca.crt'), 'utf8'));
@@ -543,10 +544,13 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal(deniedInline.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'));
   assert.match(command('env', [`BARTL_SSH_CONFIG=${deniedInline.BARTL_SSH_CONFIG}`, 'ssh', '-G', '-F', deniedInline.BARTL_SSH_CONFIG, 'c1n1']), /hostname 192.0.2.10/);
   await fs.rm(path.join(temporary, 'deny'));
-  await fs.rm(path.join(installation, 'administrator.pub'));
-  await fs.rm(path.join(installation, 'clusters/a/base/ssh.config'));
+  const trustPath = path.join(installation, 'known_hosts');
+  const trustBytes = 'retained.example ssh-ed25519 AAAA retained trust\n';
+  await fs.writeFile(trustPath, trustBytes);
+  await fs.rm(path.join(installation, 'ssh.config'));
   await first.run('direnv reload');
-  assert.match(command('ssh', ['-G', '-F', path.join(installation, 'clusters/a/base/ssh.config'), 'a-node1']), /hostname 192.0.2.10/);
+  assert.equal(await fs.readFile(trustPath, 'utf8'), trustBytes, 'reload never overwrites native trust');
+  assert.match(command('env', [`BARTL_SSH_CONFIG=${path.join(installation, 'ssh.config')}`, 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'a-node1']), /hostname 192.0.2.10/);
   for (const invalidAccess of [
     { ...record.clusters.a.kubeconfig.access, namespace: false },
     { ...record.clusters.a.kubeconfig.access, interactiveMode: null },
@@ -574,14 +578,14 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   record.sshAccess.endpoints.guest.aliases = ['c1n1', 'a-node1'];
   await writeRecord();
   await first.run('direnv reload');
-  const generatedIdentity = path.join(installation, 'administrator.pub');
   const protectedBefore = await fs.readFile(personal, 'utf8');
-  await fs.rm(generatedIdentity);
-  await fs.symlink(personal, generatedIdentity);
+  await fs.rm(trustPath);
+  await fs.symlink(personal, trustPath);
   const refusedSSH = await first.run('direnv reload');
   assert.equal(refusedSSH.BARTL_SSH_CONFIG, undefined, 'unsafe output cannot expose stale root SSH');
   assert.equal(await fs.readFile(personal, 'utf8'), protectedBefore, 'public projection must not follow symlink output');
-  await fs.rm(generatedIdentity);
+  await fs.rm(trustPath);
+  await fs.writeFile(trustPath, trustBytes);
   const outside = await first.enter(temporary);
   assert.equal(outside.KUBECONFIG, personal);
   assert.equal(outside.PASSWORD_STORE_DIR, '/personal/store');

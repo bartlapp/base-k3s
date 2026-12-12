@@ -135,7 +135,7 @@ try {
     assert.notEqual(run(blocks[0]).status, 0, 'missing issuer must stop reconstruction');
   }
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  const selectorSection = readme.split('## Reconstruct working selectors\n')[1].split('\n## ')[0];
+  const selectorSection = readme.split('## Reconstruct direnv context files\n')[1].split('\n## ')[0];
   const selectors = [...selectorSection.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
   writeFileSync(values, JSON.stringify({
     customer: 'sample', installation: 'sample', dns: { root: 'example.invalid' },
@@ -170,13 +170,14 @@ try {
   env.HOST = '192.0.2.10';
   env.SSH_USER = 'debian';
   env.SSH_PUBLIC_KEY_FILE = join(temporary, 'approved.pub');
-  env.SSH_IDENTITY_FILE = join(temporary, 'approved-private-key');
+  env.SSH_PRIVATE_KEY_FILE = join(temporary, 'approved-private-key');
   writeFileSync(env.SSH_PUBLIC_KEY_FILE, 'ssh-ed25519 AAAA fixture\n');
-  writeFileSync(env.SSH_IDENTITY_FILE, 'synthetic unused fixture\n');
+  writeFileSync(env.SSH_PRIVATE_KEY_FILE, 'synthetic unused fixture\n');
   const retainedGuest = run(`direnv() { :; }\n${guestProducer}`);
   assert.equal(retainedGuest.status, 0, retainedGuest.stderr);
   let retained = yaml(values);
-  assert.equal(retained.sshAccess.identities.administrator.privateKeyFile, env.SSH_IDENTITY_FILE);
+  assert.equal(retained.sshAccess.endpoints.node.privateKeyFile, env.SSH_PRIVATE_KEY_FILE);
+  assert.equal(retained.sshAccess.identities, undefined, 'client public-key metadata is not retained');
   assert.deepEqual(retained.sshAccess.endpoints.node.aliases, ['cluster-1-node1', 'c1n1']);
   assert.equal(retained.sshAccess.endpoints.node.hostKeys, undefined);
   assert.equal(retained.sshAccess.endpoints.node.knownHostsFile, undefined);
@@ -184,8 +185,7 @@ try {
 
   const proxmox = readFileSync(new URL('../docs/proxmox.md', import.meta.url), 'utf8');
   const providerSection = proxmox.split('### Retain provider SSH inputs\n')[1].split('\n## ')[0];
-  const providerProducer = [...providerSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1]
-    .replace('export PVE_PUBLIC_KEY_FILE="$HOME/.ssh/proxmox-admin.pub"', 'export PVE_PUBLIC_KEY_FILE="$SSH_PUBLIC_KEY_FILE"');
+  const providerProducer = [...providerSection.matchAll(/```bash\n([\s\S]*?)```/g)][0][1];
   env.PVE_SSH_CONFIG = join(temporary, 'supplied-proxmox.config');
   env.PVE_SSH_HOST = 'root@pve.example.invalid';
   env.PROVIDER_ENTRY = 'pve';
@@ -201,7 +201,7 @@ try {
   assert.deepEqual(retained.sshAccess.endpoints['proxmox-administration'].aliases, ['proxmox-administration']);
   assert.equal(retained.providers.pve.scope.sshHost, 'proxmox-administration');
   assert.equal(retained.sshAccess.endpoints['proxmox-administration'].user, 'root');
-  assert.equal(retained.providers.pve.credentials.file, 'proxmox-admin.config');
+  assert.equal(retained.providers.pve.credentials.file, 'ssh.config');
   assert.equal(retained.sshAccess.endpoints['proxmox-administration'].hostKeys, undefined);
   assert.equal(retained.sshAccess.endpoints['proxmox-administration'].knownHostsFile, undefined);
 
@@ -573,49 +573,73 @@ try {
   writeFileSync(join(projectionRoot, '.envrc'), 'preserve executable selector\n');
   writeFileSync(join(projectionRoot, '.git/config'), 'preserve Git configuration\n');
   for (const file of ['.gitignore', 'README.md', 'AGENTS.md']) writeFileSync(join(projectionRoot, file), 'preserve retained control/documentation\n');
-  const publicRecord = { sshAccess: {
-    identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'identity.pub' } },
-    endpoints: { guest: { owner: { kind: 'vm', id: 'guest' }, aliases: ['c1n1'], host: '192.0.2.10',
-      user: 'debian', identity: 'admin',
-      configFile: 'guest/ssh.config' } } } };
+  const publicRecord = { sshAccess: { endpoints: { guest: {
+    owner: { kind: 'vm', id: 'guest' }, aliases: ['c1n1'], host: '192.0.2.10', user: 'debian' } } } };
   const loader = readFileSync(new URL('../installation.envrc', import.meta.url), 'utf8');
   const projections = loader.slice(loader.indexOf('base_public_paths()'), loader.indexOf('# A failing .envrc'));
   const refresh = `${projections}\nbase_public_paths && base_public_ssh && base_public_trust`;
   writeFileSync(env.VALUES, JSON.stringify(publicRecord));
+  const knownHosts = join(projectionRoot, 'known_hosts');
+  const trust = 'retained.example ssh-ed25519 AAAA retained trust\n';
+  writeFileSync(knownHosts, trust);
   const validProjection = run(refresh);
   assert.equal(validProjection.status, 0, validProjection.stderr);
-  const guestConfig = readFileSync(join(projectionRoot, 'guest/ssh.config'), 'utf8');
-  assert.match(guestConfig, /StrictHostKeyChecking ask/);
-  assert.doesNotMatch(guestConfig, /UserKnownHostsFile|GlobalKnownHostsFile|HostKeyAlgorithms|accept-new|StrictHostKeyChecking (?:no|off)/i);
   const rootConfig = readFileSync(join(projectionRoot, 'ssh.config'), 'utf8');
-  assert.doesNotMatch(rootConfig, /UserKnownHostsFile|GlobalKnownHostsFile|HostKeyAlgorithms|accept-new|StrictHostKeyChecking (?:no|off)/i);
-  const rootEffective = selected => spawnSync('ssh', ['-G', '-F', join(projectionRoot, 'ssh.config'), 'c1n1'], {
-    env: { ...process.env, BARTL_SSH_CONFIG: selected }, encoding: 'utf8' });
+  assert.match(rootConfig, /StrictHostKeyChecking accept-new/);
+  assert.ok(rootConfig.includes(`UserKnownHostsFile "${knownHosts}"`));
+  assert.doesNotMatch(rootConfig, /IdentityFile|IdentitiesOnly|HostKeyAlgorithms|GlobalKnownHostsFile/);
+  const rootEffective = (selected, host = 'c1n1', options = []) => spawnSync('ssh',
+    ['-G', ...options, '-F', join(projectionRoot, 'ssh.config'), host], {
+      env: { ...process.env, BARTL_SSH_CONFIG: selected }, encoding: 'utf8' });
   const selectedRoot = rootEffective(join(projectionRoot, 'ssh.config'));
   assert.equal(selectedRoot.status, 0, selectedRoot.stderr);
   assert.match(selectedRoot.stdout, /hostname 192.0.2.10/);
-  assert.match(selectedRoot.stdout, /stricthostkeychecking ask/);
-  assert.match(selectedRoot.stdout, /userknownhostsfile .*\.ssh\/known_hosts/);
-  assert.doesNotMatch(rootEffective('/another-installation/ssh.config').stdout, /hostname 192.0.2.10/,
-    'a different selected installation cannot resolve this root alias');
-  assert.equal(existsSync(join(projectionRoot, 'guest/known_hosts')), false);
-  const effective = spawnSync('ssh', ['-G', '-F', join(projectionRoot, 'guest/ssh.config'), 'c1n1'], { encoding: 'utf8' });
-  assert.equal(effective.status, 0, effective.stderr);
-  assert.match(effective.stdout, /userknownhostsfile .*\.ssh\/known_hosts/);
-  const protectedFiles = ['.envrc', '.gitignore', 'README.md', 'AGENTS.md', '.git/config', 'identity.pub', 'ssh.config', 'guest/ssh.config'];
+  assert.match(selectedRoot.stdout, /stricthostkeychecking accept-new/);
+  assert.ok(selectedRoot.stdout.includes(`userknownhostsfile ${knownHosts}`));
+  const ordinaryHost = rootEffective(join(projectionRoot, 'ssh.config'), 'git.example.invalid');
+  assert.ok(ordinaryHost.stdout.includes(`userknownhostsfile ${knownHosts}`), 'common trust applies beyond VM aliases');
+  const overridden = rootEffective(join(projectionRoot, 'ssh.config'), 'c1n1',
+    ['-i', env.SSH_PRIVATE_KEY_FILE, '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
+      '-o', 'UserKnownHostsFile=/explicit/trust']);
+  assert.match(overridden.stdout, /^stricthostkeychecking true$/m);
+  assert.match(overridden.stdout, /^userknownhostsfile \/explicit\/trust$/m);
+  assert.ok(overridden.stdout.includes(`identityfile ${env.SSH_PRIVATE_KEY_FILE}`));
+  const unselected = rootEffective('/another-installation/ssh.config');
+  assert.doesNotMatch(unselected.stdout, /hostname 192.0.2.10|stricthostkeychecking accept-new/);
+  assert.ok(!unselected.stdout.includes(knownHosts), 'no installation defaults outside selection');
+  assert.equal(existsSync(join(projectionRoot, 'guest/ssh.config')), false);
+  assert.equal(existsSync(join(projectionRoot, 'administrator.pub')), false);
+  assert.equal(run(refresh).status, 0);
+  assert.equal(readFileSync(knownHosts, 'utf8'), trust, 'reload preserves native SSH trust byte-for-byte');
+  // Even before provisioning records an endpoint, root trust defaults exist.
+  writeFileSync(env.VALUES, '{}');
+  assert.equal(run(refresh).status, 0);
+  assert.ok(rootEffective(join(projectionRoot, 'ssh.config'), 'provider.example.invalid').stdout.includes(`userknownhostsfile ${knownHosts}`));
+  assert.equal(readFileSync(knownHosts, 'utf8'), trust);
+  writeFileSync(env.VALUES, JSON.stringify(publicRecord));
+  assert.equal(run(refresh).status, 0);
+  const independent = structuredClone(publicRecord);
+  independent.sshAccess.endpoints.guest.privateKeyFile = env.SSH_PRIVATE_KEY_FILE;
+  writeFileSync(env.VALUES, JSON.stringify(independent));
+  assert.equal(run(refresh).status, 0);
+  const independentEffective = rootEffective(join(projectionRoot, 'ssh.config'));
+  assert.ok(independentEffective.stdout.includes(`identityfile ${env.SSH_PRIVATE_KEY_FILE}`));
+  assert.match(independentEffective.stdout, /^identitiesonly yes$/m);
+  writeFileSync(env.VALUES, JSON.stringify(publicRecord));
+  assert.equal(run(refresh).status, 0);
+  const protectedFiles = ['.envrc', '.gitignore', 'README.md', 'AGENTS.md', '.git/config', 'ssh.config', 'known_hosts'];
   const snapshots = new Map(protectedFiles.map(file => [file, readFileSync(join(projectionRoot, file), 'utf8')]));
   const badDestinations = [
     ...['.envrc', 'installation.yaml', '.git/config', 'nested/.envrc', 'ssh.config', '.gitignore', 'README.md', 'AGENTS.md',
-      'INSTALLATION.YAML', '.ENVRC', '.GIT/config', '.GITIGNORE', 'readme.MD', 'agents.MD', 'SSH.CONFIG'].map(path =>
-      [path, record => { record.sshAccess.identities.admin.publicKeyFile = path; }]),
-    ['duplicate', record => { record.sshAccess.identities.admin.publicKeyFile = 'guest/ssh.config'; }],
-    ['ancestor', record => { record.sshAccess.identities.admin.publicKeyFile = 'guest'; }],
-    ['casefold duplicate', record => { record.sshAccess.identities.admin.publicKeyFile = 'GUEST/SSH.CONFIG'; }],
-    ['casefold ancestor', record => { record.sshAccess.identities.admin.publicKeyFile = 'GUEST'; }],
-    ['trust/root config', record => { record.certificateAuthorities = { ca: { certificates: 'unused', files: ['ssh.config'] } }; }],
-    ['trust/endpoint config', record => { record.certificateAuthorities = { ca: { certificates: 'unused', files: ['guest/ssh.config'] } }; }],
-    ['protected input', record => { record.protectedInputs = { input: { destination: { file: 'identity.pub' } } }; }],
-    ['private identity', record => { record.sshAccess.identities.admin.privateKeyFile = join(projectionRoot, 'identity.pub'); }],
+      'INSTALLATION.YAML', '.ENVRC', '.GIT/config', '.GITIGNORE', 'readme.MD', 'agents.MD', 'SSH.CONFIG',
+      'known_hosts', 'KNOWN_HOSTS', 'known_hosts/child', 'SSH.CONFIG/child'].map(path =>
+      [path, record => { record.certificateAuthorities = { ca: { certificates: 'unused', files: [path] } }; }]),
+    ...['ssh.config', 'known_hosts', 'KNOWN_HOSTS/child'].map(path =>
+      [`protected ${path}`, record => { record.protectedInputs = { input: { destination: { file: path } } }; }]),
+    ['private identity', record => { record.sshAccess.endpoints.guest.privateKeyFile = knownHosts; }],
+    ['private/config', record => { record.sshAccess.endpoints.guest.privateKeyFile = join(projectionRoot, 'ssh.config'); }],
+    ['null private key', record => { record.sshAccess.endpoints.guest.privateKeyFile = null; }],
+    ['null port', record => { record.sshAccess.endpoints.guest.port = null; }],
   ];
   for (const [label, change] of badDestinations) {
     const candidate = structuredClone(publicRecord);
@@ -628,7 +652,7 @@ try {
   }
   symlinkSync(join(projectionRoot, '.git'), join(projectionRoot, 'linked'));
   const linked = structuredClone(publicRecord);
-  linked.sshAccess.identities.admin.publicKeyFile = 'linked/config';
+  linked.certificateAuthorities = { ca: { certificates: 'unused', files: ['linked/config'] } };
   writeFileSync(env.VALUES, JSON.stringify(linked));
   assert.notEqual(run(refresh).status, 0, 'symlink components fail before any projection writes');
   for (const [file, bytes] of snapshots) assert.equal(readFileSync(join(projectionRoot, file), 'utf8'), bytes);
@@ -641,9 +665,9 @@ try {
   assert.equal(existsSync(join(projectionRoot, 'app/known_hosts')), false);
   assert.equal(existsSync(join(projectionRoot, 'app/host.pub')), false);
   for (const document of [readme, proxmox, readFileSync(new URL('../docs/hetzner.md', import.meta.url), 'utf8')]) {
-    assert.doesNotMatch(document, /accept-new|UserKnownHostsFile|GlobalKnownHostsFile|HostKeyAlgorithms|SSH_HOST_KEYS|SSH_KNOWN_HOSTS_FILE|PVE_HOST_KEYS|PVE_KNOWN_HOSTS_FILE/);
+    assert.doesNotMatch(document, /GlobalKnownHostsFile|HostKeyAlgorithms|SSH_HOST_KEYS|SSH_KNOWN_HOSTS_FILE|PVE_HOST_KEYS|PVE_KNOWN_HOSTS_FILE/);
     assert.doesNotMatch(document, /retain-verified-guest-ssh-inputs/);
-    assert.match(document, /global TOFU procedure/);
+    assert.match(document, /TOFU/);
     assert.doesNotMatch(document, /ssh-keygen -lf \/etc\/ssh\/ssh_host_|console observation|fingerprint obtained through|obtain its SSH fingerprint/i);
   }
   // Exercise the native removal guards and YAML edits, with no provider access.
@@ -657,7 +681,7 @@ try {
       vms: {}, clusters: {}, services: { app: {} },
       packages: { app: { chart: 'oci://ghcr.io/example/app', version: '1.0.0', chartSha256: 'a'.repeat(64) } },
       deployments: {}, protectedInputs: {}, storage: {}, tls: {},
-      sshAccess: { identities: { admin: { publicKey: 'ssh-ed25519 AAAA fixture', publicKeyFile: 'admin.pub' } }, endpoints: {} },
+      sshAccess: { endpoints: {} },
     };
     for (const n of [1, 2]) {
       record.vms[`vm-${n}`] = { provider: 'cloud', ownership: 'managed',
@@ -666,7 +690,7 @@ try {
         nodes: { [`vm-${n}`]: { role: 'server' } }, configuration: { distribution: 'k3s' } };
       record.deployments[`app-${n}`] = { instance: 'app', package: 'app', cluster: `cluster-${n}`, namespace: 'app', release: 'app' };
       record.sshAccess.endpoints[`guest-${n}`] = { owner: { kind: 'vm', id: `vm-${n}` }, aliases: [`c${n}n1`],
-        host: `192.0.2.${n}`, user: 'root', identity: 'admin', configFile: `clusters/cluster-${n}/ssh.config` };
+        host: `192.0.2.${n}`, user: 'root' };
       record.protectedInputs[`input-${n}`] = { owner: { kind: 'cluster', id: `cluster-${n}` }, purpose: 'fixture',
         credential: { environment: `FIXTURE_${n}` }, consumers: [{ kind: 'deployment', id: `app-${n}` }] };
       record.storage[`state-${n}`] = { deployment: `app-${n}`, name: 'state', size: '1Gi', accessModes: ['ReadWriteOnce'] };
@@ -769,7 +793,6 @@ try {
       for (const [section, key] of [['clusters', 'cluster-2'], ['vms', 'vm-2'], ['deployments', 'app-2'],
         ['protectedInputs', 'input-2'], ['storage', 'state-2'], ['tls', 'issuer-2']]) assert.deepEqual(after[section][key], selected[section][key]);
       assert.deepEqual(after.sshAccess.endpoints['guest-2'], selected.sshAccess.endpoints['guest-2']);
-      assert.deepEqual(after.sshAccess.identities, selected.sshAccess.identities);
       assert.deepEqual(after.providers, selected.providers);
       assert.deepEqual(after.services, selected.services);
       assert.deepEqual(after.protectedInputs.shared.consumers, [{ kind: 'vm', id: 'vm-2' }]);
@@ -818,7 +841,6 @@ try {
     prefixed.sshAccess.endpoints['guest-10'] = {
       ...structuredClone(prefixed.sshAccess.endpoints['guest-1']),
       owner: { kind: 'vm', id: 'vm-10' }, aliases: ['c10n1'], host: '192.0.2.10',
-      configFile: 'clusters/cluster-10/ssh.config',
     };
     prefixed.tls['issuer-10'] = { ...structuredClone(prefixed.tls['issuer-1']), cluster: 'cluster-10' };
     delete prefixed.deployments['app-1'];

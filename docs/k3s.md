@@ -43,7 +43,7 @@ yq -i '.clusters[strenv(CLUSTER_ID)].configuration |=
 Run this block on the workstation for a VM without K3s. SSH runs it as root, using the existing administrator's sudo access where needed. K3s reads the Traefik configuration during bootstrap to preserve client source addresses. The installer retains the verified guest hostname as its explicit Kubernetes node name; later hostname changes must not silently change that node identity.
 
 ```bash
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
+ssh -F "$WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
   "if [ \"\$(id -u)\" -eq 0 ]; then exec env API_IPV4='$HOST' K3S_VERSION='$K3S_VERSION' bash -s; else exec sudo -n env API_IPV4='$HOST' K3S_VERSION='$K3S_VERSION' bash -s; fi" <<'REMOTE'
 set -euo pipefail
 umask 077
@@ -86,7 +86,7 @@ On the workstation, retrieve the new cluster's first-access kubeconfig. It grant
 yq -e '.clusters[strenv(CLUSTER_ID)].kubeconfig | select(has("context") and (length == 1))' "$VALUES" >/dev/null
 RETAINED_KUBECONFIG="$CLUSTER_WORK_DIR/kubeconfig"
 mkdir -p "$(dirname "$RETAINED_KUBECONFIG")"
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; then cat /etc/rancher/k3s/k3s.yaml; else sudo -n cat /etc/rancher/k3s/k3s.yaml; fi' > "$RETAINED_KUBECONFIG.new"
+ssh -F "$WORK_DIR/ssh.config" "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; then cat /etc/rancher/k3s/k3s.yaml; else sudo -n cat /etc/rancher/k3s/k3s.yaml; fi' > "$RETAINED_KUBECONFIG.new"
 KUBECONFIG="$RETAINED_KUBECONFIG.new" kubectl config set-cluster default --server="$API_ENDPOINT"
 KUBECONFIG="$RETAINED_KUBECONFIG.new" kubectl config rename-context default "$KUBE_CONTEXT"
 mv "$RETAINED_KUBECONFIG.new" "$RETAINED_KUBECONFIG"
@@ -135,7 +135,7 @@ done
 kubectl --context "$KUBE_CONTEXT" -n kube-system wait service/traefik \
   --for=jsonpath='{.spec.externalTrafficPolicy}'=Local --timeout=5m
 kubectl --context "$KUBE_CONTEXT" get storageclass,ingressclass
-ssh -F "$CLUSTER_WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
+ssh -F "$WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
   'if [ "$(id -u)" -eq 0 ]; then iptables -S KUBE-ROUTER-FORWARD; else sudo -n iptables -S KUBE-ROUTER-FORWARD; fi'
 kubectl --context "$KUBE_CONTEXT" get nodes -o wide
 kubectl --context "$KUBE_CONTEXT" version

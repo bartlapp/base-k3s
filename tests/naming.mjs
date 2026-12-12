@@ -17,7 +17,7 @@ const env = { PATH: process.env.PATH, HOME: temporary, VALUES: values,
   NEW_VMID: '100', VM_CORES: '4', VM_MEMORY_MIB: '10240', VM_DISK_GIB: '200',
   VM_STORAGE: 'local-zfs', VM_BRIDGE: 'vmbr0', VM_IPV4_CIDR: '10.10.10.10/24',
   VM_GATEWAY: '10.10.10.1', VM_DNS: '192.168.178.1', ALLOWED_IPV4_CIDRS: '["10.10.10.0/24"]',
-  CLUSTER_WORK_DIR: temporary, CLUSTER_ID: 'cluster-1', API_IPV4: '192.0.2.10' };
+  WORK_DIR: temporary, CLUSTER_WORK_DIR: temporary, CLUSTER_ID: 'cluster-1', API_IPV4: '192.0.2.10' };
 const execute = source => spawnSync('bash', ['-euo', 'pipefail', '-c', source],
   { env, cwd: temporary, encoding: 'utf8' });
 const record = () => {
@@ -64,7 +64,7 @@ try {
     env.VM_NAME = 'acme-c2n1';
     for (const hostname of ['acme-c2n1', 'wrong-hostname']) {
       env.GUEST_HOSTNAME = hostname;
-      const result = execute(`ssh() { printf '%s\\n' "$GUEST_HOSTNAME"; }\n${hostnameCheck}`);
+      const result = execute(`ssh() { [ "$1" = -F ] && [ "$2" = "$WORK_DIR/ssh.config" ] || return 1; printf '%s\\n' "$GUEST_HOSTNAME"; }\n${hostnameCheck}`);
       assert.equal(result.status === 0, hostname === env.VM_NAME, `${provider}: hostname handoff`);
     }
   }
