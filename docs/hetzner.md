@@ -101,21 +101,29 @@ yq '.providers[strenv(PROVIDER)] | {"scope": .scope, "credentials": .credentials
 test -n "${HCLOUD_TOKEN:-}"
 ```
 
-Select the SSH key to install on the VM and its matching local private key:
+Use the approved administrator public key, not an arbitrary available identity. Supply its absolute file path as `SSH_PUBLIC_KEY_FILE`; onboarding may already have selected it. The file must contain only the executing operator's one approved public key. An approved single-key file can be used directly, without copying it. List the registered provider keys and select the name whose fingerprint matches:
 
 ```bash
+: "${SSH_PUBLIC_KEY_FILE:?Supply the approved administrator public-key file}"
+ssh-keygen -E md5 -lf "$SSH_PUBLIC_KEY_FILE"
 hcloud ssh-key list
-export SSH_KEY_NAME=acme-admin
-export SSH_IDENTITY_FILE="$HOME/.ssh/acme-admin"
-export SSH_PUBLIC_KEY_FILE="$SSH_IDENTITY_FILE.pub"
+read -r -p 'Registered SSH key name matching the approved fingerprint: ' SSH_KEY_NAME
+export SSH_KEY_NAME
+hcloud ssh-key describe "$SSH_KEY_NAME"
 ```
 
-Confirm that the fingerprints match:
+Confirm that the provider and file fingerprints match. Reuse that provider key; missing access does not authorize creating a replacement key or selecting another identity.
+
+For an existing authorized SSH agent, use the public file as the native identity selector:
 
 ```bash
-hcloud ssh-key describe "$SSH_KEY_NAME"
-ssh-keygen -E md5 -lf "$SSH_IDENTITY_FILE"
+export SSH_IDENTITY_FILE="$SSH_PUBLIC_KEY_FILE"
+ssh-add -L | ssh-keygen -E md5 -lf -
 ```
+
+Require the selected fingerprint in the agent. This authenticates as that key's owner, not as a separate identity for the process running SSH. No private key is exported. If using an independently retained private-key file instead, set `SSH_IDENTITY_FILE` to its absolute path and verify its fingerprint with `ssh-keygen -E md5 -lf "$SSH_IDENTITY_FILE"`.
+
+The creation block below installs the selected operator key. If additional administrators were approved, also match their public keys to registered provider keys and repeat `--ssh-key` for each of those names in `hcloud server create`. Keep `SSH_PUBLIC_KEY_FILE` and `SSH_IDENTITY_FILE` specific to the executing operator.
 
 Inspect the selected size/location and confirm that the derived server name `$VM_NAME` is unused:
 
