@@ -30,7 +30,7 @@ yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
 
 ## Selected provider access
 
-The `base/` selector reads only the selected VM's provider credential reference and exports its token for native `hcloud`. A `passEntry` requires `pass` and the installation's configured `credentials.passStore`; a `file` contains the token itself and may be absolute or installation-relative. An `environment` source must name a separately supplied variable, such as `ACME_HETZNER_TOKEN`, not loader-owned `HCLOUD_TOKEN`. All three sources are read again on inventory reload. No provider token is selected at installation, cluster or application scope.
+The `base/.envrc` administration context file reads only the selected VM's provider credential reference and exports its token for native `hcloud`. A `passEntry` requires `pass` and the installation's configured `credentials.passStore`; a `file` contains the token itself and may be absolute or installation-relative. An `environment` source must name a separately supplied variable, such as `ACME_HETZNER_TOKEN`, not loader-owned `HCLOUD_TOKEN`. All three sources are read again on inventory reload. No provider token is selected at installation, cluster or application scope.
 
 The loader uses `HCLOUD_CONFIG=/dev/null` and clears inherited provider context, endpoint and default SSH-key choices. It preserves native operation preferences and does not change `GNUPGHOME`, `SSH_AUTH_SOCK` or the agent's authorized keys. Missing, invalid or undecryptable selected credentials disable provider access without restoring another project's token; Kubernetes and SSH remain independent. Fix the selected credential source and reload direnv before continuing. Never infer the project from a personal CLI context.
 
@@ -73,7 +73,7 @@ yq -i '
 ' "$VALUES"
 ```
 
-Add the cluster selector:
+Add the cluster and administration context files:
 
 ```bash
 mkdir -p "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
@@ -90,7 +90,7 @@ direnv allow "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
 cd "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
 ```
 
-Continue at the next prompt. The `base/` selector loads the VM's provider context. Use creation only for an unprovisioned VM; resume existing resources by their recorded IDs.
+Continue at the next prompt. The `base/.envrc` administration context file loads the VM's provider context. Use creation only for an unprovisioned VM; resume existing resources by their recorded IDs.
 
 ## Create the VM with Hetzner
 

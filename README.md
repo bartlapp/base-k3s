@@ -88,13 +88,13 @@ New VMs use `<customer>-cNn1` as their provider name, guest hostname and initial
 
 After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Applications consume configured TLS Secrets. Prepare separate [DNS-01 issuance](docs/k3s.md#prepare-dns-01-issuance) through hosting.de and the upstream lego webhook with restricted rendered RBAC, then [each application certificate](docs/k3s.md#prepare-an-application-certificate). Independently supplied certificates remain supported.
 
-## Reconstruct working selectors
+## Reconstruct direnv context files
 
 For a fresh checkout, retain the reviewed root `.envrc` as executable delivery code and `installation.yaml` as configuration authority. Enter the root and wait for activation; SSH configuration, public TLS trust and per-shell Kubernetes configuration derive there. OpenSSH's local `known_hosts` is preserved, not reconstructed. If cluster/administration/deployment context files were not retained, prepare them from the record below before using those directories. This creates only local context files, not infrastructure. Do not ignore the root `.envrc` in Git.
 
-Cluster selectors select the recorded cluster; deployment selectors additionally select its package, namespace and release. Their explicit command targets remain independent of interactive public-profile context and namespace selection.
+Direnv context files (`.envrc`) activate the installation, cluster, administration or deployment context when entering a directory. The root `.envrc` implements loading; the smaller context files invoke it and select the relevant context. Deployment context files additionally select the recorded package, namespace and release. Their explicit command targets remain independent of interactive public-profile context and namespace selection.
 
-Select one recorded cluster; commands refuse existing selectors instead of overwriting local work:
+Select one recorded cluster; commands refuse existing context files instead of overwriting local work:
 
 ```bash
 set -euo pipefail
@@ -109,7 +109,7 @@ cat "$CLUSTER_DIRECTORY/.envrc"
 direnv allow "$CLUSTER_DIRECTORY"
 ```
 
-For Base's supported self-managed single-node machine scope, derive the provider selector without assuming Hetzner:
+For Base's supported self-managed single-node machine scope, derive the administration context file without assuming Hetzner:
 
 ```bash
 export SELECTOR_VM SELECTOR_PROVIDER
@@ -126,7 +126,7 @@ cat "$CLUSTER_DIRECTORY/base/.envrc"
 direnv allow "$CLUSTER_DIRECTORY/base"
 ```
 
-Skip machine scope for externally supplied/provider-managed cluster access. For each recorded application deployment, select its ID and derive the ordinary or nested replacement selector:
+Skip machine scope for externally supplied/provider-managed cluster access. For each recorded application deployment, select its ID and derive the ordinary or nested replacement context file:
 
 ```bash
 export DEPLOYMENT=forgejo
@@ -150,11 +150,11 @@ cat "$SELECTOR_DIRECTORY/.envrc"
 direnv allow "$SELECTOR_DIRECTORY"
 ```
 
-Enter the selected directory and wait for the next prompt. Follow the displayed recorded-version package instructions with its retained `KUBE_CONTEXT`, deployment and namespace. Keep generated selectors rebuildable or retain their reviewed code.
+Enter the selected directory and wait for the next prompt. Follow the displayed recorded-version package instructions with its retained `KUBE_CONTEXT`, deployment and namespace. Keep generated context files rebuildable or retain their reviewed code.
 
 ## Work with an existing cluster
 
-Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) for interactive Kubernetes and native SSH, or [service operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#work-with-a-service) for application work. This recipe owns provider maintenance, selector reconstruction and access preparation below; do not repeat provisioning to resume an installation.
+Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) for interactive Kubernetes and native SSH, or [service operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#work-with-a-service) for application work. This recipe owns provider maintenance, context-file reconstruction and access preparation below; do not repeat provisioning to resume an installation.
 
 Once the workstation is prepared, use ordinary `cd` and the normal direnv prompt hook. The installation loader replaces inherited Kubernetes/password-store access and clears native Helm/Kubernetes target and authentication overrides, including kubectl preferences that can inject flags. It leaves the selected GPG identity, SSH agent and native operation preferences unchanged; Helm registry/cache configuration remains available for artifact acquisition. Leaving the installation restores the caller's environment.
 
@@ -164,7 +164,7 @@ For Hetzner, [update the administrator IPv4 allowance](docs/hetzner.md#if-your-p
 
 ### Machine administration
 
-Select the recorded cluster's `base/` directory for provider administration, then wait for the next prompt. Its selector calls `load_hetzner` or `load_proxmox`; Hetzner scope binds [only the selected provider's credentials](docs/hetzner.md#selected-provider-access), while Proxmox scope selects the retained node, SSH config/host and observed VMID. Return to cluster scope for the common K3s procedure. Native explicit SSH remains available without the workstation's global alias Include:
+Select the recorded cluster's `base/` directory for provider administration, then wait for the next prompt. Its administration context file calls `load_hetzner` or `load_proxmox`; Hetzner scope binds [only the selected provider's credentials](docs/hetzner.md#selected-provider-access), while Proxmox scope selects the retained node, SSH config/host and observed VMID. Return to cluster scope for the common K3s procedure. Native explicit SSH remains available without the workstation's global alias Include:
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" "$CLUSTER_ID-node1"
