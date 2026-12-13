@@ -353,7 +353,14 @@ hostingde_wait() {
     actual=$(hostingde_routes <<<"$after") || return 1
     if jq -e '.zoneConfig.status == "active"' <<<"$after" >/dev/null &&
       jq -en --argjson actual "$actual" --argjson expected "$DNS_EXPECTED" \
-        '($actual | length) == ($expected | length) and ($actual | contains($expected))' >/dev/null; then
+        '($actual | length) == ($expected | length) and
+          (if ($expected | all(has("id"))) then
+            ($actual | sort_by(.id)) == ($expected | sort_by(.id))
+          else
+            ($expected | length) == 1 and
+            ($actual[0].id | type == "string" and length > 0) and
+            ($actual | map(del(.id))) == $expected
+          end)' >/dev/null; then
       return 0
     fi
     sleep 5

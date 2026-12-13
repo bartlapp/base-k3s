@@ -50,6 +50,9 @@ if (method === 'recordsUpdate') {
   }
   if (process.env.SCENARIO === 'changed-id') state.records.find(r => r.id === 'record-1').id = 'changed';
   if (process.env.SCENARIO === 'normalized') state.records.find(r => r.id === 'new-record').ttl = 600;
+  if (process.env.SCENARIO.startsWith('ip-suffix-')) state.records.find(r => r.content === '192.0.2.2').content = '192.0.2.20';
+  if (process.env.SCENARIO === 'id-suffix-replace') state.records.find(r => r.id === 'record-1').id = 'record-10';
+  if (process.env.SCENARIO === 'id-suffix-delete') state.records.find(r => r.id === 'record-2').id = 'record-20';
   state.readsAfterWrite = 0;
   result = {status:'pending',warnings:process.env.SCENARIO === 'normalized' ? [{code:123}] : []};
 } else {
@@ -90,6 +93,10 @@ console.log(JSON.stringify(result));
     ['timeout', 'replace', [record], false, 1],
     ['changed-id', 'replace', [record], false, 1],
     ['normalized', 'create', [], false, 1],
+    ['ip-suffix-create', 'create', [], false, 1],
+    ['ip-suffix-replace', 'replace', [record], false, 1],
+    ['id-suffix-replace', 'replace', [record], false, 1],
+    ['id-suffix-delete', 'remove', [record,{...record,id:'record-2',content:'192.0.2.8'}], false, 1],
     ['out-of-zone', 'create', [], false, 0],
     ['invalid-ip', 'create', [], false, 0],
   ];
@@ -125,7 +132,8 @@ ${{create,replace,remove}[operation]}`;
     assert.deepEqual(state.records.find(r => r.id === 'keep'), unrelated);
     if (scenario === 'delete-multi') assert.deepEqual(state.records.find(r => r.id === 'other'), records[1]);
     if (scenario === 'reuse') assert.equal(state.records.find(r => r.id === 'record-1').ttl, 900);
-    if (scenario === 'timeout' || scenario === 'changed-id' || scenario === 'normalized') {
+    if (['timeout','changed-id','normalized','ip-suffix-create','ip-suffix-replace',
+      'id-suffix-replace','id-suffix-delete'].includes(scenario)) {
       assert.equal(state.calls.filter(c => c.method === 'zonesFind').length, 31, 'bounded readback');
     }
   }
