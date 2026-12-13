@@ -305,6 +305,145 @@ kubectl --context "$KUBE_CONTEXT" get events --all-namespaces --watch
 ssh -F "$WORK_DIR/ssh.config" -t "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; then journalctl -u k3s -f; else sudo -n journalctl -u k3s -f; fi'
 ```
 
+## Prepare service DNS
+
+Use the calling package's declared hostname and observed ingress/SSH address with its existing service-DNS authorization. This also works for standalone packages and supplied clusters. DNS routing is independent of DNS-01 issuance; never use the certificate-runtime key for these operations. DNS changes neither open firewalls nor isolate a retired source.
+
+Set `DNS_HOST` to that hostname and `DNS_IPV4` to its actual destination. Select the authorized `DNS_ZONE`; when using installation inventory, read the existing `.dns.provider` binding and `.providers` entry rather than registering another provider. Preserve existing provider support: use its native interface, including the package's deSEC procedure where selected. For hosting.de, continue below.
+
+### Inspect hosting.de service DNS
+
+In the calling package's workstation Bash shell, supply the authorized `HOSTINGDE_OPERATOR_API_KEY` through its protected environment, separately from `HOSTINGDE_API_KEY`. Set `DNS_ZONE` explicitly for standalone operation; otherwise the block reads the retained zone. It reads only the selected zone and prepares native request/readback functions used by creation, replacement and removal below. No Base checkout, VM metadata or new inventory entry is required.
+
+```bash
+set +x
+set -euo pipefail
+: "${DNS_HOST:?Use the declared service hostname}"
+: "${HOSTINGDE_OPERATOR_API_KEY:?Supply the authorized record-management key in the environment}"
+export HOSTINGDE_OPERATOR_API_KEY
+DNS_ZONE=${DNS_ZONE:-$(yq -er '.providers[.dns.provider].scope.zone // .dns.root' "$VALUES")}
+case "$DNS_HOST" in "$DNS_ZONE"|*."$DNS_ZONE") ;; *) exit 1 ;; esac
+DNS_API=https://secure.hosting.de/api/dns/v1/json
+hostingde_request() {
+  jq -ce '. + {authToken:env.HOSTINGDE_OPERATOR_API_KEY}' |
+    curl --fail --silent --show-error --connect-timeout 10 --max-time 20 \
+      --header 'Content-Type: application/json' --header 'Accept: application/json' \
+      --data-binary @- "$DNS_API/$1" |
+    jq -e 'if .status == "success" or .status == "pending" then .
+      else error("hosting.de request failed; reconcile before retrying") end'
+}
+hostingde_zone() {
+  jq -nc --arg zone "$DNS_ZONE" '{filter:{field:"zoneName",value:$zone},limit:2,page:1}' |
+    hostingde_request zonesFind |
+    jq -e --arg zone "$DNS_ZONE" '
+      select(.status == "success" and .response.totalEntries == 1 and
+        ((.response.totalPages // 1) == 1)) |
+      .response.data | select(length == 1) | .[0] |
+      select(.zoneConfig.name == $zone)'
+}
+hostingde_routes() {
+  jq -c --arg host "$DNS_HOST" '[.records[] |
+    select(.name == $host and (.type == "A" or .type == "AAAA" or .type == "CNAME")) |
+    {id,name,type,ttl,content}]'
+}
+hostingde_wait() {
+  local attempt after actual
+  for attempt in $(seq 1 30); do
+    after=$(hostingde_zone) || return 1
+    actual=$(hostingde_routes <<<"$after") || return 1
+    if jq -e '.zoneConfig.status == "active"' <<<"$after" >/dev/null &&
+      jq -en --argjson actual "$actual" --argjson expected "$DNS_EXPECTED" \
+        '($actual | length) == ($expected | length) and ($actual | contains($expected))' >/dev/null; then
+      return 0
+    fi
+    sleep 5
+  done
+  return 1
+}
+DNS_BEFORE=$(hostingde_zone)
+jq -e '.zoneConfig.status == "active"' <<<"$DNS_BEFORE" >/dev/null
+DNS_RECORDS=$(hostingde_routes <<<"$DNS_BEFORE")
+printf '%s\n' "$DNS_RECORDS" | jq .
+```
+
+Inspect the printed routing records and confirm authorization before continuing. On a conflict, failed observation or uncertain write, stop and reread the zone before deciding whether another write is needed; do not blindly retry. Respect provider rate limits and `Retry-After`. The [native API](https://www.hosting.de/api/#updating-records-in-a-zone) changes only the records in its add/modify/delete lists; do not replace the zone or whole RRset.
+
+### Create or reuse an initial A record
+
+Run [Inspect hosting.de service DNS](#inspect-hostingde-service-dns) first. This path permits no existing route, or exactly one A record already matching `DNS_IPV4`. Conflicting A, AAAA or CNAME records require a separately authorized correction, not automatic deletion. New records use `DNS_TTL` (default 3600); an existing matching record keeps its actual TTL. The ACME reference selects 300 for new records.
+
+```bash
+: "${DNS_IPV4:?Use the observed destination IPv4}"
+jq -en --arg ip "$DNS_IPV4" '$ip | split(".") |
+  length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and tonumber <= 255)' >/dev/null
+DNS_EXPECTED=$DNS_RECORDS
+if [ "$(jq length <<<"$DNS_RECORDS")" = 0 ]; then
+  DNS_TTL=${DNS_TTL:-3600}
+  jq -en --arg ttl "$DNS_TTL" '$ttl | test("^[1-9][0-9]*$")' >/dev/null
+  DNS_EXPECTED=$(jq -nc --arg host "$DNS_HOST" --arg ip "$DNS_IPV4" --argjson ttl "$DNS_TTL" \
+    '[{name:$host,type:"A",content:$ip,ttl:$ttl}]')
+  jq -nc --arg zone "$DNS_ZONE" --argjson records "$DNS_EXPECTED" \
+    '{zoneName:$zone,recordsToAdd:$records,recordsToModify:[],recordsToDelete:[]}' |
+    hostingde_request recordsUpdate | jq '{status,warningCodes:[.warnings[]?.code]}'
+else
+  jq -e --arg ip "$DNS_IPV4" 'length == 1 and .[0].type == "A" and .[0].content == $ip' \
+    <<<"$DNS_RECORDS" >/dev/null
+fi
+hostingde_wait
+```
+
+Review any warning codes; normalization that differs from the intended record fails readback and must be reconciled, not silently accepted. A pending response is not completion. Continue at [Verify service DNS publication](#verify-service-dns-publication), then return to the calling package's source-binding retention and TLS preparation.
+
+## Change a service address
+
+Confirm source isolation at the calling package's production-cutover boundary. Set `DNS_HOST`, target `DNS_IPV4` and `DNS_SOURCE_IPV4` from the independently retained source assignment; a current DNS answer alone does not establish ownership. If the source assignment is absent or ambiguous, stop and reconcile it. This sequence changes exactly one A record, with no AAAA or CNAME at the hostname, preserving ID and TTL. For another selected provider use its native interface with the same ownership boundaries.
+
+For hosting.de, run [Inspect hosting.de service DNS](#inspect-hostingde-service-dns) in this shell, then:
+
+```bash
+: "${DNS_SOURCE_IPV4:?Use the retained source assignment}"
+: "${DNS_IPV4:?Use the observed target ingress IPv4}"
+for address in "$DNS_SOURCE_IPV4" "$DNS_IPV4"; do
+  jq -en --arg ip "$address" '$ip | split(".") |
+    length == 4 and all(.[]; test("^(0|[1-9][0-9]{0,2})$") and tonumber <= 255)' >/dev/null
+done
+DNS_RECORD=$(jq -ce --arg source "$DNS_SOURCE_IPV4" --arg target "$DNS_IPV4" '
+  select(length == 1) | .[0] |
+  select(.type == "A" and (.content == $source or .content == $target)) |
+  select((.id | type == "string" and length > 0) and (.ttl | type == "number"))
+' <<<"$DNS_RECORDS")
+DNS_EXPECTED=$(jq -c --arg ip "$DNS_IPV4" '[.content = $ip]' <<<"$DNS_RECORD")
+if [ "$(jq -r .content <<<"$DNS_RECORD")" != "$DNS_IPV4" ]; then
+  jq -nc --arg zone "$DNS_ZONE" --argjson records "$DNS_EXPECTED" \
+    '{zoneName:$zone,recordsToAdd:[],recordsToDelete:[],recordsToModify:$records}' |
+    hostingde_request recordsUpdate | jq '{status,warningCodes:[.warnings[]?.code]}'
+fi
+hostingde_wait
+```
+
+Review warnings and require successful readback, then [verify publication](#verify-service-dns-publication). Only after convergence return to the calling package to update its retained address and continue acceptance. Already matching target routing makes no write.
+
+## Verify service DNS publication
+
+For creation or replacement, keep `DNS_HOST`, `DNS_ZONE` and `DNS_IPV4` from the calling shell. Query each authority and both public resolvers for all routing types:
+
+```bash
+DNS_SERVERS=$(dig +short "$DNS_ZONE" NS)
+test -n "$DNS_SERVERS"
+for server in $DNS_SERVERS; do
+  for type in A AAAA CNAME; do
+    dig @"$server" "$DNS_HOST" "$type" +norecurse +noall +comments +answer +authority
+  done
+done
+for resolver in 1.1.1.1 8.8.8.8; do
+  for type in A AAAA CNAME; do
+    dig @"$resolver" "$DNS_HOST" "$type" +noall +comments +answer +authority
+  done
+done
+```
+
+Require `NOERROR`, authoritative `aa` from every authority, exactly the intended A address and no AAAA/CNAME answers; hosting.de must answer from all three `ns1.hosting.de`, `ns2.hosting.de`, `ns3.hosting.de`. Both recursive answers must match. Allow the previous TTL and negative-cache lifetime to expire and retry within that cache window; do not write again to fix a cached answer. If the window expires, report authoritative versus recursive state and stop the dependent acceptance. The actual administrator and service clients may cache independently; verify their route before useful-service acceptance. DNS publication proves neither TLS, service reachability nor a validated DNSSEC chain. Return to the calling package after convergence.
+
 ## Remove unused service DNS assignments
 
 Use this from the calling package's removal procedure with its selected hostname and the existing authorization for its service-DNS provider. It also applies to standalone packages and supplied clusters; Base VM metadata is not required. In an installation record, inspect `.dns.provider` and its `.providers` entry and reuse the retained binding. This is service routing, not the separate certificate-runtime credential. Do not create a provider binding or cleanup record just to remove DNS.
@@ -328,11 +467,30 @@ for resolver in 1.1.1.1 8.8.8.8; do
 done
 ```
 
-Use the selected provider's native DNS console or record-management API with the existing service-DNS authorization; no browser login is required for API-based operation. For hosting.de, follow its [native zone-record update procedure](https://www.hosting.de/api/#updating-records-in-a-zone). Select the existing `DNS_ZONE`, then locate the exact `DNS_HOST`, `DNS_TYPE` and `DNS_RETIRED_VALUE` in its record details. Confirm this assignment belongs to the retired service and is no longer needed by its finalization or any surviving consumer. If ownership or current use is unclear, stop. A matching hostname alone does not authorize deletion.
+Confirm the exact assignment belongs to the retired service and is no longer needed by finalization or any surviving consumer. A matching hostname alone does not authorize deletion. If ownership or current use is unclear, stop. For a provider other than hosting.de, use its native console/API with the same exact-value boundaries.
 
-If the hostname now routes to a replacement, preserve its replacement values and TTL. If the retired value has already been replaced or removed, make no change. Otherwise remove only that retired value/record and submit the change through the provider's native console or API. For a multi-value RRset, keep its other values; do not delete the whole RRset unless every value is selected and authorized for removal. Do not delete the zone, unrelated records, challenge TXT values or provider credentials here.
+For hosting.de, run [Inspect hosting.de service DNS](#inspect-hostingde-service-dns) in this shell, then remove only the matching retired record. A hostname now routing to a replacement keeps its replacement values and TTL; an already absent retired value makes no write.
 
-Repeat the DNS command block after the provider confirms the change. Require successful authoritative answers from every server, and public recursive answers, without the retired assignment and with any replacement/borrowed values intact. Cached recursive answers may persist for the previous TTL; allow them to expire and repeat rather than changing resolvers to evade the check. A DNS error or empty failed lookup is not absence.
+```bash
+DNS_DELETE=$(jq -ce --arg type "$DNS_TYPE" --arg value "$DNS_RETIRED_VALUE" \
+  '[.[] | select(.type == $type and .content == $value)] |
+    select(length <= 1) |
+    if length == 1 then
+      select(.[0].id | type == "string" and length > 0)
+    else . end' <<<"$DNS_RECORDS")
+DNS_EXPECTED=$(jq -c --arg type "$DNS_TYPE" --arg value "$DNS_RETIRED_VALUE" \
+  '[.[] | select((.type == $type and .content == $value) | not)]' <<<"$DNS_RECORDS")
+if [ "$(jq length <<<"$DNS_DELETE")" = 1 ]; then
+  jq -nc --arg zone "$DNS_ZONE" --argjson records "$DNS_DELETE" \
+    '{zoneName:$zone,recordsToAdd:[],recordsToModify:[],recordsToDelete:$records}' |
+    hostingde_request recordsUpdate | jq '{status,warningCodes:[.warnings[]?.code]}'
+fi
+hostingde_wait
+```
+
+Review warning codes and require active-zone readback with retained routing records unchanged. Keep all other values in a multi-value RRset; do not delete the whole RRset unless every value is separately selected and authorized. Do not delete the zone, unrelated records, challenge TXT values or provider credentials here.
+
+Repeat the DNS command block after the provider confirms the change. Require authoritative `aa` from every server (all three hosting.de authorities where selected) and public recursive answers without the retired assignment and with any replacement/borrowed values intact. `NOERROR` with no matching answer or `NXDOMAIN` after the last record's removal can establish absence; `SERVFAIL`, another DNS error or an empty failed lookup cannot. Cached recursive answers may persist for the previous TTL and negative-cache lifetime; allow that window to expire and repeat rather than changing resolvers to evade the check. If it expires without convergence, report the pending propagation and stop dependent disposal.
 
 Return to the calling package's remaining cleanup with the selected retired assignments absent and surviving routes unchanged. For certificate retirement continue at [Remove application certificate](docs/k3s.md#remove-application-certificate); for authorized infrastructure disposal continue at [Remove the selected cluster](#remove-the-selected-cluster).
 
@@ -365,6 +523,8 @@ Access-only `management: external` targets have no Base infrastructure to remove
 With Node.js 22, Bash, direnv and Mike Farah yq on `PATH`, run `node tests/context.mjs` from this checkout. It exercises real directory activation across Hetzner and Proxmox machine, external Kubernetes and application contexts, checks stale-field clearing and refusal boundaries, and contacts no provider or cluster.
 
 Run `node tests/docs.mjs` for Bash syntax, local links and the provider-free shared procedure. Run `node tests/proxmox.mjs` for image/record transformations, native VM command arguments, checksum failure, guest-policy rendering and scoped record removal. These isolated checks contact no infrastructure.
+
+Run `node tests/service-dns.mjs` for the literal hosting.de creation, replacement and exact-record removal blocks with synthetic API responses. It checks retained IDs/TTLs, shared-value preservation, refusal boundaries and bounded pending readback without credentials or network access.
 
 Run `node tests/inventory.mjs` for native DNS01 issuer/webhook and PVC rendering from typed inventory, including refusal of absent selections. `tests/profiles.mjs` also exercises inline access, independent SSH projection with denied decryption, rebuildable service trust and a public CA bundle larger than a command-line argument.
 
