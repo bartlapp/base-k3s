@@ -575,7 +575,9 @@ try {
   for (const file of ['.gitignore', 'README.md', 'AGENTS.md']) writeFileSync(join(projectionRoot, file), 'preserve retained control/documentation\n');
   const publicRecord = { sshAccess: { endpoints: { guest: {
     owner: { kind: 'vm', id: 'guest' }, aliases: ['c1n1'], host: '192.0.2.10', user: 'debian' } } } };
-  const loader = readFileSync(new URL('../installation.envrc', import.meta.url), 'utf8');
+  // Native builds differ in ~ expansion; never include real user configuration.
+  const loader = readFileSync(new URL('../installation.envrc', import.meta.url), 'utf8')
+    .replace('Include ~/.ssh/config', '# User configuration omitted in this fixture');
   const projections = loader.slice(loader.indexOf('base_public_paths()'), loader.indexOf('# A failing .envrc'));
   const refresh = `${projections}\nbase_public_paths && base_public_ssh && base_public_trust`;
   writeFileSync(env.VALUES, JSON.stringify(publicRecord));
@@ -604,9 +606,12 @@ try {
   assert.match(overridden.stdout, /^stricthostkeychecking true$/m);
   assert.match(overridden.stdout, /^userknownhostsfile \/explicit\/trust$/m);
   assert.ok(overridden.stdout.includes(`identityfile ${env.SSH_PRIVATE_KEY_FILE}`));
-  const unselected = rootEffective('/another-installation/ssh.config');
-  assert.doesNotMatch(unselected.stdout, /hostname 192.0.2.10|stricthostkeychecking accept-new/);
-  assert.ok(!unselected.stdout.includes(knownHosts), 'no installation defaults outside selection');
+  const explicit = rootEffective('/another-installation/ssh.config');
+  assert.match(explicit.stdout, /hostname 192.0.2.10|stricthostkeychecking accept-new/,
+    'explicit native config does not depend on BARTL_SSH_CONFIG');
+  const unknown = rootEffective('', 'c2n3');
+  assert.match(unknown.stdout, /^hostname installation-alias-unavailable\.invalid$/m);
+  assert.match(unknown.stdout, /^proxycommand \/usr\/bin\/false$/m);
   assert.equal(existsSync(join(projectionRoot, 'guest/ssh.config')), false);
   assert.equal(existsSync(join(projectionRoot, 'administrator.pub')), false);
   assert.equal(run(refresh).status, 0);

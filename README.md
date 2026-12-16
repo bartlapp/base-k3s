@@ -164,7 +164,7 @@ For Hetzner, [update the administrator IPv4 allowance](docs/hetzner.md#if-your-p
 
 ### Machine administration
 
-Select the recorded cluster's `base/` directory for provider administration, then wait for the next prompt. Its administration context file calls `load_hetzner` or `load_proxmox`; Hetzner scope binds [only the selected provider's credentials](docs/hetzner.md#selected-provider-access), while Proxmox scope selects the retained node, SSH config/host and observed VMID. Return to cluster scope for the common K3s procedure. Native explicit SSH remains available without the workstation's global alias Include:
+Select the recorded cluster's `base/` directory for provider administration, then wait for the next prompt. Its administration context file calls `load_hetzner` or `load_proxmox`; Hetzner scope binds [only the selected provider's credentials](docs/hetzner.md#selected-provider-access), while Proxmox scope selects the retained node, SSH config/host and observed VMID. Return to cluster scope for the common K3s procedure. Explicit native SSH also works without the workstation adapter:
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" "$CLUSTER_ID-node1"
@@ -261,7 +261,7 @@ On activation, the loader validates inline access and decrypts every referenced 
 
 Retain endpoint connection metadata under `sshAccess.endpoints.<name>` in `installation.yaml`: `owner: {kind: provider|vm, id: ...}`, `aliases`, `host`, `user` and optional `port`. Keep guest aliases such as `c1n1` and `cluster-1-node1` on the same endpoint. Normal client authentication uses the prepared workstation's SSH agent and defaults; no public-key selector is generated. An optional endpoint `privateKeyFile` deliberately selects an independently retained absolute private-key path with `IdentitiesOnly yes`. No private key is created or copied.
 
-Activation derives one root `ssh.config`, independently of pass decryption, even before endpoints are recorded. The [native workstation setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh) includes that reviewed file for interactive SSH and SSH spawned by Git. `BARTL_SSH_CONFIG` selects the installation without choosing a cluster; every binding and default is inactive outside that selection.
+Activation atomically derives one root `ssh.config`, independently of pass decryption, even before endpoints are recorded. The [one-time workstation adapter](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh) supplies `-F "$BARTL_SSH_CONFIG"` to native SSH, including SSH spawned by Git through `PATH`. Successful generation selects the absolute checkout-local path without choosing a cluster; failed generation clears selection. Known aliases bypass proxy commands; unknown reserved `c<digits>n<digits>` aliases fail closed. The file ends with `Match all` and `Include ~/.ssh/config` for common user defaults, without environment-dependent guards. Remove old per-installation Includes from user configuration to prevent recursion. System `ssh_config` is intentionally not loaded under `-F`; a later explicit `-F` wins naturally. Without selection the adapter runs native SSH unchanged.
 
 The common defaults are `StrictHostKeyChecking accept-new` and absolute `UserKnownHostsFile "$WORK_DIR/known_hosts"` for all SSH destinations in the selected installation. First contact automatically retains the presented key (TOFU); match the intended endpoint/resource beforehand and investigate changed-key failures. Explicit command-line options still take precedence. OpenSSH owns this one trust file; activation never creates, truncates or reconstructs it. Keep it across reloads, do not export/synchronize it, and do not retain host keys in inventory. Ignore `/ssh.config` and `/known_hosts` in installation Git; preserve the root loader.
 
@@ -534,6 +534,8 @@ Run `node tests/docs.mjs` for Bash syntax, local links and the provider-free sha
 Run `node tests/service-dns.mjs` for the literal hosting.de creation, replacement and exact-record removal blocks with synthetic API responses. It checks retained IDs/TTLs, shared-value preservation, refusal boundaries and bounded pending readback without credentials or network access.
 
 Run `node tests/inventory.mjs` for native DNS01 issuer/webhook and PVC rendering from typed inventory, including refusal of absent selections. `tests/profiles.mjs` also exercises inline access, independent SSH projection with denied decryption, rebuildable service trust and a public CA bundle larger than a command-line argument.
+
+Run `node --test tests/ssh.mjs` for atomic SSH generation, extraction/write failures, safe paths, parallel generation, native `ssh -G`, direnv reload/leave behavior and moved checkouts. It uses only temporary local fixtures and needs Bash, direnv, yq, jq, OpenSSL and OpenSSH, not Kubernetes or pass credentials.
 
 Run `node tests/naming.mjs` for both providers' customer-prefixed names, later cluster numbers, unchanged retained names, guest-hostname checks and the explicit K3s node-name argument. It executes the recipe transformations and stubbed hostname handoffs without infrastructure access.
 

@@ -33,7 +33,7 @@ yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
 
 Require UID 0, the selected node name and the supported Proxmox version. A successful shared-socket login is not independent key access. No private key is copied to Proxmox; preserve authorized authentication independently of the VM and its future applications.
 
-Every provider command supplies the installation trust options explicitly because `-F` bypasses workstation Includes, including when retaining the independently supplied config instead of recording an endpoint.
+Every provider command supplies the installation trust options explicitly so they also apply when `-F` selects an independently supplied config instead of Base's generated root config.
 
 ### Retain provider SSH inputs
 

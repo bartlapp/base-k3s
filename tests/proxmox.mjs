@@ -46,7 +46,8 @@ const env = { PATH: `${bin}:${process.env.PATH}`, HOME: temporary,
   COMMAND_LOG: path.join(temporary, 'commands.jsonl'),
 };
 function execute(source, args = []) {
-  return spawnSync('bash', ['-euo', 'pipefail', '-c', source, 'recipe', ...args],
+  // Isolated fixture shells must not load global startup or replace synthetic PATH.
+  return spawnSync('bash', ['--noprofile', '--norc', '-euo', 'pipefail', '-c', source, 'recipe', ...args],
     { env, cwd: installation, encoding: 'utf8' });
 }
 function stub(name, body) {
@@ -69,7 +70,7 @@ try {
     providers: { proxmox: { type: 'proxmox', scope: { node: 'pve-example', sshHost: 'pve-example' },
       credentials: { file: '/independent path/config' } } }, services: { retained: { note: 'keep' } } };
   fs.writeFileSync(values, JSON.stringify(initial));
-  // Supplied absolute configs bypass the workstation Include. Exercise every
+  // Supplied absolute configs bypass Base's generated trust defaults. Exercise every
   // documented provider SSH prefix with native parsing, without connecting.
   const providerCalls = [...text.matchAll(/\bssh [^\n]*?"\$PVE_SSH_HOST"/g)]
     .map(match => match[0]).filter(command => command.includes('"$PVE_SSH_CONFIG"'));
@@ -99,7 +100,8 @@ try {
   assert.equal(fs.readFileSync(knownHosts, 'utf8'), 'retained installation trust\n');
   stub('curl', 'printf "%s\\n" "$IMAGE_METADATA"');
   stub('direnv', 'test "$1" = allow');
-  stub('ssh', 'while test "$#" -gt 0; do case "$1" in -F|-S|-o) shift 2;; *) shift; break;; esac; done\nexec bash -c "$*"');
+  // The simulated remote shell uses only fixture tools, not workstation startup.
+  stub('ssh', 'while test "$#" -gt 0; do case "$1" in -F|-S|-o) shift 2;; *) shift; break;; esac; done\nexec bash --noprofile --norc -c "$*"');
   stub('pvesh', 'printf "%s\\n" "$LIVE_JSON"');
   fs.writeFileSync(path.join(bin, 'qm'), `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(process.env.COMMAND_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');\nif (process.argv[2] === 'create') process.exit(Number(process.env.CREATE_STATUS || 0));\n`, { mode: 0o755 });
   stub('sha512sum', 'cat > "$COMMAND_LOG.checksum"; exit "${CHECKSUM_STATUS:-0}"');

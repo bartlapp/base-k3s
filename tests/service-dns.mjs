@@ -122,7 +122,8 @@ sleep() { :; }
 ${setup}
 ${{create,replace,remove}[operation]}`;
     assert.equal(spawnSync('bash', ['-n'], {input:script,encoding:'utf8'}).status, 0);
-    const result = spawnSync('bash', [], {input:script,encoding:'utf8', env:{
+    // Fixture shells must retain synthetic curl/dig on PATH, never global startup replacements.
+    const result = spawnSync('bash', ['--noprofile', '--norc'], {input:script,encoding:'utf8', env:{
       PATH:dir + ':' + process.env.PATH,HOME:dir,SCENARIO:scenario,DNS_STATE:stateFile,
     }});
     assert.equal(result.status === 0, accepted, scenario + ': ' + result.stderr);
@@ -145,7 +146,7 @@ if (args[0] === '+short') console.log('ns1.hosting.de\\nns2.hosting.de\\nns3.hos
 else console.log(';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\\n;; flags: qr aa;');
 `, {mode:0o700});
   const queryLog = join(dir, 'queries.jsonl');
-  const published = spawnSync('bash', ['-c', `set -euo pipefail
+  const published = spawnSync('bash', ['--noprofile', '--norc', '-c', `set -euo pipefail
 DNS_HOST=login.example.test DNS_ZONE=example.test DNS_IPV4=192.0.2.2
 ${publication}`], {encoding:'utf8',env:{PATH:dir + ':' + process.env.PATH,DNS_QUERIES:queryLog}});
   assert.equal(published.status, 0, published.stderr);

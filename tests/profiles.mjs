@@ -109,7 +109,8 @@ async function config(file) { return JSON.parse(await fs.readFile(file, 'utf8'))
 try {
   await fs.mkdir(bin, { recursive: true });
   // Prepare shell startup once; operation below is ordinary cd/native commands.
-  await fs.writeFile(path.join(temporary, 'bashrc'), 'if [ "$TEST_WITH_SESSION" = 1 ]; then export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"; fi\neval "$(direnv hook bash)"\n');
+  // Global Bash startup may replace PATH (notably Nix); keep synthetic tools authoritative.
+  await fs.writeFile(path.join(temporary, 'bashrc'), `export PATH=${quote(environment.PATH)}\nif [ "$TEST_WITH_SESSION" = 1 ]; then export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"; fi\neval "$(direnv hook bash)"\n`);
   // Synthetic TLS identity; never touch a real keyring or authorized SSH agent.
   publicCA = Buffer.from(command('openssl', ['req', '-x509', '-newkey', 'rsa:2048',
     '-nodes', '-subj', '/CN=localhost',
@@ -145,13 +146,15 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   const withoutPass = path.join(temporary, 'tools-without-pass');
   await fs.mkdir(withoutPass);
   for (const program of ['bash', 'direnv', 'yq', 'jq', 'openssl', 'shasum', 'id', 'mkdir',
-    'chmod', 'dirname', 'cat', 'rm', 'rmdir', 'mktemp', 'grep', 'sed', 'tr', 'sort', 'date', 'kubectl']) {
+    'chmod', 'dirname', 'cat', 'rm', 'rmdir', 'mktemp', 'mv', 'grep', 'sed', 'tr', 'sort', 'date', 'kubectl']) {
     const executable = command('bash', ['-c', `command -v ${program}`]).trim();
     await fs.symlink(executable, path.join(withoutPass, program));
   }
   assert.notEqual(spawnSync(path.join(withoutPass, 'bash'), ['-c', 'command -v pass'], {
     env: { ...environment, PATH: withoutPass } }).status, 0, 'missing-pass fixture has no ambient pass fallback');
-  const loader = await fs.readFile(new URL('../installation.envrc', import.meta.url), 'utf8');
+  // Native builds differ in ~ expansion; never include the operator's real config.
+  const loader = (await fs.readFile(new URL('../installation.envrc', import.meta.url), 'utf8'))
+    .replace('Include ~/.ssh/config', '# User configuration omitted in this fixture');
   await selector(installation, loader);
   record.sshAccess = { endpoints: { guest: { owner: { kind: 'vm', id: 'guest' },
     aliases: ['c1n1'], host: '192.0.2.10', user: 'operator' } } };
@@ -188,7 +191,7 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.equal(one.BARTL_SSH_CONFIG, path.join(installation, 'ssh.config'));
   let active = await config(one.KUBECONFIG);
   assert.equal(active['current-context'], '__base_access_disabled__', 'never guess a cluster');
-  assert.equal(active.contexts.length, 2);
+  assert.equal(active.contexts.length, 2, `interactive profile activation; PATH=${one.PATH}\n${first.diagnostics()}\n${second.diagnostics()}`);
   assert.equal(active.users[0].user.exec.command, 'pass');
   assert.equal(active.users[0].user.exec.interactiveMode, 'Never');
   assert.equal(active.users[1].user.exec.interactiveMode, 'IfAvailable');
@@ -533,7 +536,8 @@ printf '%s\\n' '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCred
   assert.ok(nativeSSH.includes(`userknownhostsfile ${path.join(installation, 'known_hosts')}`));
   assert.doesNotMatch(nativeSSH, /identityfile .*administrator.pub/);
   assert.match(nativeSSH, /^identitiesonly no$/m);
-  assert.doesNotMatch(command('env', ['-u', 'BARTL_SSH_CONFIG', 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']), /hostname 192.0.2.10/);
+  assert.match(command('env', ['-u', 'BARTL_SSH_CONFIG', 'ssh', '-G', '-F', path.join(installation, 'ssh.config'), 'c1n1']), /hostname 192.0.2.10/,
+    'explicit native -F needs no environment selection or adapter');
   assert.equal(await fs.readFile(path.join(installation, 'applications/app/repository/ca.crt'), 'utf8'),
     await fs.readFile(path.join(installation, 'applications/other/repository/ca.crt'), 'utf8'));
   await assert.rejects(fs.access(path.join(installation, 'applications/app/protected/ssh_known_hosts')));
