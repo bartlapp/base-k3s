@@ -241,7 +241,7 @@ The webhook can read the selected issuer's ACME account Secret and DNS runtime S
 
 For standalone operation, set `CLUSTER_ID` and `CLUSTER_WORK_DIR` explicitly and supply an equivalent nonsecret record as `VALUES`; no Base provisioning or `pass` is needed. Retain the record without credentials.
 
-If a TLS selection is already retained, [use that record](#derive-retained-issuer-and-storage-inputs) instead of running the two new-selection blocks. For a new selection, set the authorized service suffix once and keep any caller-supplied ACME server. For a disposable exercise use staging and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/records/reference-installation/README.md#prepare-test-client-trust), never disabled TLS verification.
+If a TLS selection is already retained, [use that record](#derive-retained-issuer-and-storage-inputs) instead of running the two new-selection blocks. For a new selection, set the authorized service suffix once and keep any caller-supplied ACME server. For a disposable exercise use staging and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/tests/integration/verification.md#staging-tls-test-clients), never disabled TLS verification.
 
 ```bash
 set +x

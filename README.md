@@ -383,7 +383,7 @@ Inspect the printed routing records and confirm authorization. On conflict, fail
 
 ### Create or reuse an initial A record
 
-After [inspection](#inspect-hostingde-service-dns), require no route or exactly one A record already matching `DNS_IPV4`. Any conflicting A, AAAA or CNAME needs separate authorization. A new record uses `DNS_TTL` (default 3600; the ACME reference uses 300). An existing match keeps its TTL.
+After [inspection](#inspect-hostingde-service-dns), require no route or exactly one A record already matching `DNS_IPV4`. Any conflicting A, AAAA or CNAME needs separate authorization. A new record uses `DNS_TTL` (default 3600). An existing match keeps its TTL.
 
 ```bash
 : "${DNS_IPV4:?Use the observed destination IPv4}"
