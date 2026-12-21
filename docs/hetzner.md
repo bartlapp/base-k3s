@@ -1,6 +1,6 @@
 # Hetzner single-node VM
 
-Start at the [Base README](../README.md#get-the-base-recipe), select or create the installation, then follow this provider procedure. Use workstation Bash with direnv enabled and the [Hetzner tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#hetzner-operations). Creation needs an unused managed Debian 13 amd64 VM record and permission to create the VM, primary IPs and dedicated firewall in the selected project.
+Start at the [Base README](../README.md#get-the-base-recipe), select or create the installation, then follow this provider procedure. Use workstation Bash with direnv enabled and the [Hetzner tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#hetzner-operations). Creation needs an unused managed Debian 13 amd64 VM record and permission to create the VM, primary IPs and dedicated firewall in the selected project.
 
 ## Register the Hetzner project
 
@@ -177,7 +177,7 @@ HOST=$(yq -er '.vms[strenv(VM_ID)].observed.primaryIPv4.address' "$VALUES")
 hcloud server describe "$ID"
 ```
 
-Compare the displayed ID, name and address with the record. Before connecting, complete [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), then continue here at the next prompt. The one root config uses the [Operator manual's installation TOFU defaults](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh): first contact automatically retains the presented key in `$WORK_DIR/known_hosts`; unexplained changed keys fail.
+Compare the displayed ID, name and address with the record. Before connecting, complete [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), then continue here at the next prompt. The one root config uses the [Operator manual's installation TOFU defaults](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh): first contact automatically retains the presented key in `$WORK_DIR/known_hosts`; unexplained changed keys fail.
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" -S none "$CLUSTER_ID-node1" 'cloud-init status --wait'
@@ -258,7 +258,7 @@ hcloud firewall describe "$FIREWALL_ID" --output json |
 hcloud firewall describe "$FIREWALL_ID"
 ```
 
-Require TCP 22/6443 to allow only your new IPv4/32. Return to cluster scope with `cd ..`, then continue at the next prompt with the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation).
+Require TCP 22/6443 to allow only your new IPv4/32. Return to cluster scope with `cd ..`, then continue at the next prompt with the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation).
 
 ## Remove the selected cluster
 

@@ -149,7 +149,7 @@ After a guest reboot, readiness can precede container recovery. Check actual app
 
 ### Retain access and continue
 
-Creation is complete. In a fresh Bash shell, follow the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) to check retained access without the creation shell's exported targets. Stop here for a base-only installation.
+Creation is complete. In a fresh Bash shell, follow the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) to check retained access without the creation shell's exported targets. Stop here for a base-only installation.
 
 For a selected application, hand over the actual cluster directory and shared `installation.yaml`; enter cluster scope, not `base/`, before following its README, for example [Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md). Prepare certificates separately below, or supply existing TLS Secrets. Packages own their Secret bindings, credentials and backups.
 
@@ -159,7 +159,7 @@ Use [hosting.de](#hostingde) with the unmodified upstream lego webhook. DNS-01 n
 
 ### Retain the supplied DNS credential
 
-Start with tracing disabled and the installation's approved encrypted store selected through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#select-the-operating-identity). Use only the authorized zone-scoped certificate runtime key, never the separate provider administration/operator token. Do not obtain a new token, initialize recipients or expand provider permissions here.
+Start with tracing disabled and the installation's approved encrypted store selected through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#select-the-operating-identity). Use only the authorized zone-scoped certificate runtime key, never the separate provider administration/operator token. Do not obtain a new token, initialize recipients or expand provider permissions here.
 
 Select `DNS_PROVIDER_ENTRY` explicitly from `.providers` and `DNS_ZONE` from the authorized grant. One hosting.de provider record owns this zone/grant's runtime credential for all clusters. If `.dns.provider` identifies that runtime record, select its recorded ID; if it identifies the separate service-DNS operator credential, leave it unchanged and explicitly select the runtime record instead. Do not infer the credential entry from a cluster ID.
 
@@ -235,7 +235,7 @@ Use chart 1.6.2 from the [pinned upstream source](https://github.com/yxwuxuanl/c
 
 The webhook can read the selected issuer's ACME account Secret and DNS runtime Secret, and list/watch Challenges across namespaces. Use one selected ClusterIssuer and its account only. Inspect the cert-manager deployment's arguments: its cluster-resource namespace must be the webhook namespace (`cert-manager` here). Stop if configured differently; do not expand privileges to compensate.
 
-Choose the authorized service suffix and ACME server once; keep caller-supplied values. Use staging for a disposable exercise and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/docs/reference-installation/README.md#prepare-test-client-trust), never disabled TLS verification.
+Choose the authorized service suffix and ACME server once; keep caller-supplied values. Use staging for a disposable exercise and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/records/reference-installation/README.md#prepare-test-client-trust), never disabled TLS verification.
 
 ```bash
 set +x
@@ -477,7 +477,7 @@ For an independently supplied certificate, skip issuer and Certificate creation.
 
 ## Check renewal and endpoint adoption
 
-cert-manager schedules renewal. To deliberately exercise it, use the [prepared workstation's cmctl](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#cert-manager-administration-and-renewal-tests) with the same application variables and validating client trust. The endpoint check requires curl 7.88 or newer with a TLS backend supporting `--write-out '%{certs}'` (OpenSSL, GnuTLS, Schannel or Rustls); inspect `curl --version` before requesting renewal. If unavailable, stop and arrange a compatible workstation curl explicitly; do not install tools automatically or fall back to an unsupported backend. Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Record the current leaf serial in the shell, then request renewal:
+cert-manager schedules renewal. To deliberately exercise it, use the [prepared workstation's cmctl](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#cert-manager-administration-and-renewal-tests) with the same application variables and validating client trust. The endpoint check requires curl 7.88 or newer with a TLS backend supporting `--write-out '%{certs}'` (OpenSSL, GnuTLS, Schannel or Rustls); inspect `curl --version` before requesting renewal. If unavailable, stop and arrange a compatible workstation curl explicitly; do not install tools automatically or fall back to an unsupported backend. Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Record the current leaf serial in the shell, then request renewal:
 
 ```bash
 set -euo pipefail

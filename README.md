@@ -8,13 +8,13 @@ For changes to the recipe or context tools, start at [repository instructions](A
 
 - [Prerequisites](#prerequisites)
 - [Create a cluster](#get-the-base-recipe)
-- [Daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation)
+- [Daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation)
 - [Follow Kubernetes events](#follow-kubernetes-events)
 - [Remove a cluster](#remove-the-selected-cluster)
 
 ## Prerequisites
 
-Use workstation Bash with the [common operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#check-the-workstation) and [direnv hooked into Bash](https://direnv.net/docs/hook.html). Use the selected provider procedure for its additional tools, administrative access, networking and VM prerequisites. Using retained cluster access requires neither provider CLI nor provider credentials. This base supplies node-local persistence, not HA, replicated storage or a host/provider-loss guarantee; application packages own backups and reconstruction.
+Use workstation Bash with the [common operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-the-workstation) and [direnv hooked into Bash](https://direnv.net/docs/hook.html). Use the selected provider procedure for its additional tools, administrative access, networking and VM prerequisites. Using retained cluster access requires neither provider CLI nor provider credentials. This base supplies node-local persistence, not HA, replicated storage or a host/provider-loss guarantee; application packages own backups and reconstruction.
 
 ## Get the Base recipe
 
@@ -154,7 +154,7 @@ Enter the selected directory and wait for the next prompt. Follow the displayed 
 
 ## Work with an existing cluster
 
-Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) for interactive Kubernetes and native SSH, or [service operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#work-with-a-service) for application work. This recipe owns provider maintenance, context-file reconstruction and access preparation below; do not repeat provisioning to resume an installation.
+Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) for interactive Kubernetes and native SSH, or [service operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#work-with-a-service) for application work. This recipe owns provider maintenance, context-file reconstruction and access preparation below; do not repeat provisioning to resume an installation.
 
 Once the workstation is prepared, use ordinary `cd` and the normal direnv prompt hook. The installation loader replaces inherited Kubernetes/password-store access and clears native Helm/Kubernetes target and authentication overrides, including kubectl preferences that can inject flags. It leaves the selected GPG identity, SSH agent and native operation preferences unchanged; Helm registry/cache configuration remains available for artifact acquisition. Leaving the installation restores the caller's environment.
 
@@ -178,7 +178,7 @@ This optional access mode uses native Kubernetes exec authentication: `pass show
 
 A writable temporary directory is required for the nonsecret working kubeconfig. If no safe working file can be created, native clients are disabled rather than falling back to another target.
 
-The [one-time workstation setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#install-and-configure) initializes `BARTL_SHELL_SESSION` before the normal direnv hook in each interactive Bash. Keep that value; do not assign it in `.envrc`. For an already open Bash without it, initialize it once before entering the installation:
+The [one-time workstation setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#install-and-configure) initializes `BARTL_SHELL_SESSION` before the normal direnv hook in each interactive Bash. Keep that value; do not assign it in `.envrc`. For an already open Bash without it, initialize it once before entering the installation:
 
 ```bash
 export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"
@@ -190,7 +190,7 @@ A supplied native file must already have a selected context and server; the load
 
 ### Retain first or existing native access
 
-Use this after [first workstation access](docs/k3s.md#enable-workstation-access) or the Operator manual's [supplied-cluster handoff](https://github.com/bartlapp/bartl-app/blob/main/docs/installation-access.md#use-supplied-cluster-access) for a new two-store installation. Use the prepared workstation and start in the prepared cluster directory with the current Base `.envrc` installed at the installation root. Prepare/select the approved encrypted sibling store through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#select-the-operating-identity) before inserting anything. Keep the workstation's existing `BARTL_SHELL_SESSION`; access conversion does not initialize or reset it. Verify the store's existing recipients against the intended access grant; this procedure does not initialize a store, change recipients or rotate credentials. Use the protected working kubeconfig containing a token or certificate/key; native flattening embeds referenced CA/certificate/key files. Unsupported plugin-only authentication, impersonation, proxy and TLS overrides stop before inserting credentials or changing the record. Request supported access from the administrator; there is no plugin adapter. A complete independently supplied native kubeconfig remains an alternative without `pass`.
+Use this after [first workstation access](docs/k3s.md#enable-workstation-access) or the Operator manual's [supplied-cluster handoff](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access) for a new two-store installation. Use the prepared workstation and start in the prepared cluster directory with the current Base `.envrc` installed at the installation root. Prepare/select the approved encrypted sibling store through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#select-the-operating-identity) before inserting anything. Keep the workstation's existing `BARTL_SHELL_SESSION`; access conversion does not initialize or reset it. Verify the store's existing recipients against the intended access grant; this procedure does not initialize a store, change recipients or rotate credentials. Use the protected working kubeconfig containing a token or certificate/key; native flattening embeds referenced CA/certificate/key files. Unsupported plugin-only authentication, impersonation, proxy and TLS overrides stop before inserting credentials or changing the record. Request supported access from the administrator; there is no plugin adapter. A complete independently supplied native kubeconfig remains an alternative without `pass`.
 
 ```bash
 set +x
@@ -243,7 +243,7 @@ unset PUBLIC_ACCESS
 direnv reload
 ```
 
-Continue at the next prompt, then follow [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) from installation root. Require the intended cluster's nodes through the newly selected context. Only after that check, remove the now-unneeded first-access plaintext kubeconfig (`rm -- "$SOURCE_KUBECONFIG"`); it is not a third authority. Do not copy the generated terminal kubeconfig back into the installation. On resumption reuse the retained access inputs and encrypted ExecCredential, not this preparation procedure.
+Continue at the next prompt, then follow [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) from installation root. Require the intended cluster's nodes through the newly selected context. Only after that check, remove the now-unneeded first-access plaintext kubeconfig (`rm -- "$SOURCE_KUBECONFIG"`); it is not a third authority. Do not copy the generated terminal kubeconfig back into the installation. On resumption reuse the retained access inputs and encrypted ExecCredential, not this preparation procedure.
 
 ### Selection, reload and failures
 
@@ -261,7 +261,7 @@ On activation, the loader validates inline access and decrypts every referenced 
 
 Retain endpoint connection metadata under `sshAccess.endpoints.<name>` in `installation.yaml`: `owner: {kind: provider|vm, id: ...}`, `aliases`, `host`, `user` and optional `port`. Keep guest aliases such as `c1n1` and `cluster-1-node1` on the same endpoint. Normal client authentication uses the prepared workstation's SSH agent and defaults; no public-key selector is generated. An optional endpoint `privateKeyFile` deliberately selects an independently retained absolute private-key path with `IdentitiesOnly yes`. No private key is created or copied.
 
-Activation atomically derives one root `ssh.config`, independently of pass decryption, even before endpoints are recorded. The [one-time workstation adapter](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh) supplies `-F "$BARTL_SSH_CONFIG"` to native SSH, including SSH spawned by Git through `PATH`. Successful generation selects the absolute checkout-local path without choosing a cluster; failed generation clears selection. Known aliases bypass proxy commands; unknown reserved `c<digits>n<digits>` aliases fail closed. The file ends with `Match all` and `Include ~/.ssh/config` for common user defaults, without environment-dependent guards. System `ssh_config` is intentionally not loaded under `-F`; a later explicit `-F` wins naturally. Without selection the adapter runs native SSH unchanged.
+Activation atomically derives one root `ssh.config`, independently of pass decryption, even before endpoints are recorded. The [one-time workstation adapter](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh) supplies `-F "$BARTL_SSH_CONFIG"` to native SSH, including SSH spawned by Git through `PATH`. Successful generation selects the absolute checkout-local path without choosing a cluster; failed generation clears selection. Known aliases bypass proxy commands; unknown reserved `c<digits>n<digits>` aliases fail closed. The file ends with `Match all` and `Include ~/.ssh/config` for common user defaults, without environment-dependent guards. System `ssh_config` is intentionally not loaded under `-F`; a later explicit `-F` wins naturally. Without selection the adapter runs native SSH unchanged.
 
 The common defaults are `StrictHostKeyChecking accept-new` and absolute `UserKnownHostsFile "$WORK_DIR/known_hosts"` for all SSH destinations in the selected installation. First contact automatically retains the presented key (TOFU); match the intended endpoint/resource beforehand and investigate changed-key failures. Explicit command-line options still take precedence. OpenSSH owns this one trust file; activation never creates, truncates or reconstructs it. Keep it across reloads, do not export/synchronize it, and do not retain host keys in inventory. Ignore `/ssh.config` and `/known_hosts` in installation Git; preserve the root loader.
 

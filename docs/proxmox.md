@@ -6,7 +6,7 @@ This path creates one Debian 13 amd64 VM on an existing Proxmox VE 9 node, then 
 
 Start with [Get the Base recipe](../README.md#get-the-base-recipe) and select the installation through the README. Use workstation Bash with direnv hooked into the shell, jq, Mike Farah yq, Node.js and OpenSSH. All blocks below run on the workstation; remote work is an explicit SSH command or heredoc. Keep `BASE_REPO`, `WORK_DIR` and `VALUES` from that preparation. After changing context directories, continue at the next prompt so direnv loads the selected context.
 
-Use an existing Proxmox VE 9 host with working package repositories, VM/Cloud-Init storage, a bridge and sufficient capacity. Use its authorized root SSH access. Before first contact, match the intended provider endpoint. The [Operator manual's installation TOFU defaults](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#native-installation-ssh) retain first-seen keys in `$WORK_DIR/known_hosts` and reject changes. The connection checks below disable sharing so they test independent access.
+Use an existing Proxmox VE 9 host with working package repositories, VM/Cloud-Init storage, a bridge and sufficient capacity. Use its authorized root SSH access. Before first contact, match the intended provider endpoint. The [Operator manual's installation TOFU defaults](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh) retain first-seen keys in `$WORK_DIR/known_hosts` and reject changes. The connection checks below disable sharing so they test independent access.
 
 For routed LAN access, establish the workstation and guest routes, IPv4 forwarding and permitted administration/client networks. Guest networking must not overlap K3s's Pod or Service ranges. If upstream rules do not enforce the chosen access policy, use the [guest-local policy](#enforce-the-selected-lan-only-guest-policy) below; this recipe does not reconfigure the host or router.
 
@@ -500,7 +500,7 @@ Reload replaces only this table and resets its counter. Stopping the oneshot ser
 
 ## Resume and inspect the machine
 
-Ordinary Kubernetes/application work uses the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#daily-operation) or [service instructions](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-workstation.md#work-with-a-service), without Proxmox credentials. To inspect the provider-owned machine, enter its `base/` directory and continue at the next prompt so `load_proxmox` selects the retained provider and observed VMID. Do not resolve a new image or replay creation.
+Ordinary Kubernetes/application work uses the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) or [service instructions](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#work-with-a-service), without Proxmox credentials. To inspect the provider-owned machine, enter its `base/` directory and continue at the next prompt so `load_proxmox` selects the retained provider and observed VMID. Do not resolve a new image or replay creation.
 
 ```bash
 cd "$CLUSTER_WORK_DIR"
