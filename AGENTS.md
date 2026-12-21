@@ -3,7 +3,7 @@
 Before changing infrastructure procedures, context tools or qualification, read:
 
 - [README](README.md) for the supported Base profile and operator path.
-- The sibling [Bartl entry point](../bartl-app/AGENTS.md), its application contract and operating guide. If that checkout is unavailable, use the public [contract](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md) and [operating guide](https://github.com/bartlapp/bartl-app/blob/main/docs/how-to-bartlize.md).
+- The sibling [Bartl entry point](../bartl-app/AGENTS.md), its application contract. If that checkout is unavailable, use the public [contract](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md).
 
 Apply the shared operator-procedure and qualification standard to Base's infrastructure responsibility; application lifecycle requirements do not turn Base into an application controller. Package READMEs remain the owners of application operations.
 
