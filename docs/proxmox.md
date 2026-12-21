@@ -152,7 +152,7 @@ direnv allow "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
 cd "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
 ```
 
-Validate the record with the matching [installation schema and validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record) before provisioning.
+Validate the record with the matching [installation schema and validator](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-changes-to-installationyaml) before provisioning.
 
 ## Prepare the host operation
 

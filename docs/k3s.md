@@ -187,7 +187,7 @@ yq -i '.providers[strenv(DNS_PROVIDER_ENTRY)] = {
 }' "$VALUES"
 ```
 
-Validate a new binding with the [matching schema and validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record). Confirm the store's existing recipients against the grant. For initial retention or comparison with an already supplied value, use this block; it does not overwrite encrypted entries:
+Validate a new binding with the [matching schema and validator](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-changes-to-installationyaml). Confirm the store's existing recipients against the grant. For initial retention or comparison with an already supplied value, use this block; it does not overwrite encrypted entries:
 
 ```bash
 set +x
@@ -255,7 +255,7 @@ export ACME_SERVER=${ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory
 dig +trace "$DNS_SUFFIX" SOA
 ```
 
-Record the new selection and check it with the [installation validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record) before rendering:
+Record the new selection and check it with the [installation validator](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-changes-to-installationyaml) before rendering:
 
 ```bash
 yq -e '.tls[strenv(CLUSTER_ID)] == null' "$VALUES" >/dev/null
