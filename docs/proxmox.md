@@ -1,20 +1,20 @@
 # Provide a Debian VM with Proxmox VE
 
-This path creates one Debian 13 amd64 VM on an existing Proxmox VE 9 node, then hands it to the [shared K3s procedure](k3s.md#install-k3s). It does not install or reconfigure the hypervisor, its bridge, router, DNS or storage pool. A second Proxmox node does not imply a shared Kubernetes cluster.
+Provision one Debian 13 amd64 VM on an existing Proxmox VE 9 node, then hand it to K3s. This recipe does not install or reconfigure the hypervisor, bridge, router, DNS or storage pool.
+
+For an existing VM, [inspect it by its retained identity](#resume-and-inspect-the-machine), [maintain guest admission](#check-and-maintain-guest-admission), or [remove the selected cluster](#remove-the-selected-cluster) without repeating creation.
 
 ## Prerequisites
 
-Start with [Get the Base recipe](../README.md#get-the-base-recipe) and select the installation through the README. Use workstation Bash with direnv hooked into the shell, jq, Mike Farah yq, Node.js and OpenSSH. All blocks below run on the workstation; remote work is an explicit SSH command or heredoc. Keep `BASE_REPO`, `WORK_DIR` and `VALUES` from that preparation. After changing context directories, continue at the next prompt so direnv loads the selected context.
+Start in the [selected installation root](../README.md#select-the-installation-for-the-new-cluster) with prepared workstation Bash, its root `.envrc` loaded, and Node.js for image metadata. The commands run on the workstation; remote actions use explicit SSH. After each context change, wait for the next prompt.
 
-Use an existing Proxmox VE 9 host with working package repositories, VM/Cloud-Init storage, a bridge and sufficient capacity. Use its authorized root SSH access. Before first contact, match the intended provider endpoint. The [Operator manual's installation TOFU defaults](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh) retain first-seen keys in `$WORK_DIR/known_hosts` and reject changes. The connection checks below disable sharing so they test independent access.
+On the existing host, require authorized root SSH access, working package repositories, a bridge, VM and Cloud-Init storage and enough capacity. Match the endpoint before first contact. The [installation SSH trust policy](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh) uses trust on first use (TOFU) and retains the host key in `$WORK_DIR/known_hosts`. Independent login checks bypass existing SSH sockets.
 
-For routed LAN access, establish the workstation and guest routes, IPv4 forwarding and permitted administration/client networks. Guest networking must not overlap K3s's Pod or Service ranges. If upstream rules do not enforce the chosen access policy, use the [guest-local policy](#enforce-the-selected-lan-only-guest-policy) below; this recipe does not reconfigure the host or router.
-
-The guest needs DNS and HTTPS egress for packages and images. LAN-only services can use DNS-01 or supplied certificates through their application procedures; installing cert-manager does not issue certificates.
+Prepare routed IPv4 access, forwarding and the authorized administration/client networks. Guest and site networks cannot overlap the [K3s Pod and Service ranges](k3s.md#check-the-provider-handoff). The guest needs DNS and HTTPS egress. Inspect effective admission before creating the VM; if upstream rules do not enforce it, apply the [guest-local policy](#enforce-the-selected-lan-only-guest-policy) before K3s.
 
 ## Register the Proxmox node
 
-Inspect `.providers` in the retained record. Reuse an existing entry for this node; do not overwrite it. For a new binding, choose the node's actual name, SSH host/alias and absolute SSH configuration path:
+Inspect `.providers` in `installation.yaml`. If the intended node is recorded, keep that entry and skip registration. For a new binding, select the actual node name, host/alias and existing absolute SSH configuration path. Before writing the provider record, check independent root access:
 
 ```bash
 export PROVIDER_ENTRY=proxmox
@@ -25,19 +25,22 @@ export PVE_SSH_CONFIG="$HOME/.ssh/proxmox-admin.config"
 test -r "$PVE_SSH_CONFIG"
 ssh -F "$PVE_SSH_CONFIG" -S none -o StrictHostKeyChecking=accept-new -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" "$PVE_SSH_HOST" true
 ssh -F "$PVE_SSH_CONFIG" -S none -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -o BatchMode=yes -o StrictHostKeyChecking=yes "$PVE_SSH_HOST" 'id -u; hostname -s; pveversion'
+```
+
+Require UID `0`, the selected hostname and Proxmox VE 9. Only then record the binding:
+
+```bash
 yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
   "type": "proxmox", "scope": {"node": strenv(PVE_NODE), "sshHost": strenv(PVE_SSH_HOST)},
   "credentials": {"file": strenv(PVE_SSH_CONFIG)}
 }' "$VALUES"
 ```
 
-Require UID 0, the selected node name and the supported Proxmox version. A successful shared-socket login is not independent key access. No private key is copied to Proxmox; preserve authorized authentication independently of the VM and its future applications.
-
-Every provider command supplies the installation trust options explicitly so they also apply when `-F` selects an independently supplied config instead of Base's generated root config.
+Every host command supplies the installation trust file explicitly, including with an independent SSH config. Preserve authorized host authentication outside the VM and its future applications; no private key is copied.
 
 ### Retain provider SSH inputs
 
-For the inventory-backed path, record the already verified administrative endpoint so a fresh checkout can reconstruct the root config. Normal authentication uses the prepared workstation. The standalone supplied-config path remains supported without these bindings. For independent private-key access only, set `PVE_PRIVATE_KEY_FILE` to its approved existing absolute path before this block:
+To derive the provider's SSH config from inventory, record the verified endpoint with an unused name and alias. Skip this section if it is already recorded or if you are retaining a supplied absolute SSH config and its independent authentication. For deliberate private-key selection in a generated config, set `PVE_PRIVATE_KEY_FILE` to the approved existing absolute path.
 
 ```bash
 set -euo pipefail
@@ -69,11 +72,11 @@ fi
 direnv reload
 ```
 
-At the next prompt, read the selected alias with `PVE_SSH_HOST=$(yq -er '.providers[strenv(PROVIDER_ENTRY)].scope.sshHost' "$VALUES")`, then verify `ssh -F "$WORK_DIR/ssh.config" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$PVE_SSH_HOST" 'id -u; hostname -s'`. Do not copy private keys into the installation. Refuse unexplained key changes, missing trust and conflicting existing bindings; do not overwrite another endpoint to continue.
+At the next prompt, read the alias with `PVE_SSH_HOST=$(yq -er '.providers[strenv(PROVIDER_ENTRY)].scope.sshHost' "$VALUES")`, then verify `ssh -F "$WORK_DIR/ssh.config" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$PVE_SSH_HOST" 'id -u; hostname -s'`. Require root on the intended node. Stop on missing trust, key changes or a conflicting binding; do not overwrite another endpoint or copy private keys into the installation.
 
 ## Select the image and define the VM
 
-Choose an unused `cluster-N` key and installation-local VM identifier, an existing provider entry and the machine/network inputs. Follow the [new-VM naming convention](../README.md#choose-the-provider); the examples describe a routed LAN. Size RAM/disk for the workload and capture/restore headroom.
+Choose unused cluster and VM IDs and directories, following the [new-VM naming convention](../README.md#choose-the-provider). Set `CLUSTER_PROVIDER` to the recorded provider entry. Select the VM and routed-LAN inputs below; size RAM and disk for the workload, capture and reconstruction.
 
 ```bash
 export NEW_CLUSTER_ID=cluster-1
@@ -93,9 +96,9 @@ export SSH_PUBLIC_KEY_FILE="$HOME/.ssh/installation-admin.pub"
 ssh-keygen -lf "$SSH_PUBLIC_KEY_FILE"
 ```
 
-Use the one approved administrator public key and compare its displayed fingerprint with the authorized identity. Provisioning installs this key on the VM; normal client authentication uses the prepared agent/default configuration. Do not copy every agent key into the guest. For deliberate independent private-key access only, set `SSH_PRIVATE_KEY_FILE` to its existing approved absolute path.
+Compare the public-key fingerprint with the approved guest administrator's identity. Use only that public key; the guest SSH client uses the prepared workstation identity. For independent guest access only, set `SSH_PRIVATE_KEY_FILE` to the approved existing absolute path.
 
-Resolve Debian's current official genericcloud amd64 image once, retaining its dated URL and upstream SHA-512. This metadata is obtained through verified official HTTPS; it is not a claim of detached-signature verification. Resumption uses the retained image, not `latest` again.
+Resolve the official Debian genericcloud amd64 image once. Retain the dated URL and upstream SHA-512 from verified official HTTPS; this is not detached-signature verification. Resume with that selection, not `latest`.
 
 ```bash
 [[ "$NEW_CLUSTER_ID" =~ ^cluster-([1-9][0-9]*)$ ]]
@@ -153,7 +156,7 @@ Validate the record with the matching [installation schema and validator](https:
 
 ## Prepare the host operation
 
-At the next prompt, read the selected VM settings:
+At the next prompt in `base/`, direnv selects the recorded provider SSH settings and VM. Read the selected machine settings before checking its host:
 
 ```bash
 REQUESTED_VMID=$(yq -er '.vms[strenv(VM_ID)].configuration.vmid' "$VALUES")
@@ -207,7 +210,7 @@ ssh -F "$PVE_SSH_CONFIG" -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -o St
   'nft list ruleset; iptables-save; ip6tables-save'
 ```
 
-Compare the effective rules with the selected administration/client networks, including IPv6. If upstream rules do not enforce that boundary, apply the agreed guest-local policy below before K3s. Do not change host/router rules as part of this recipe.
+Check the rules against the authorized administration and client networks, including IPv6. If needed, use the [guest-local policy](#enforce-the-selected-lan-only-guest-policy) before bootstrapping K3s. Do not change host or router rules here.
 
 ### Stage the administrator public key
 
@@ -216,7 +219,7 @@ ssh -F "$PVE_SSH_CONFIG" -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -o St
 ssh -F "$PVE_SSH_CONFIG" -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -o StrictHostKeyChecking=accept-new "$PVE_SSH_HOST" "umask 077; cat > '$PVE_RUN/administrator.pub'" < "$SSH_PUBLIC_KEY_FILE"
 ```
 
-Only the selected public key is copied. `/run` is temporary: after a host restart, repeat this staging step if preparation is incomplete, not VM creation or disk import.
+`/run` is temporary. After a host restart during preparation, repeat key staging if needed, not VM creation or disk import.
 
 ## Download and verify the guest image
 
@@ -270,7 +273,7 @@ OBSERVED=$(jq -ce --argjson vmid "$REQUESTED_VMID" '{vmid: $vmid, name: .name,
 yq -i '.vms[strenv(VM_ID)].observed = (strenv(OBSERVED) | from_json)' "$VALUES"
 ```
 
-If creation or recording is interrupted, inspect the native VM and the retained result before continuing. Never create a second VM to hide an uncertain first result. The selected VMID is not sufficient proof that a later VM occupying that ID is ours; retain and compare its UUID.
+If creation or recording is interrupted, reconcile the native VM and retained result before continuing. A VMID can be reused; compare the UUID rather than creating a second VM or trusting the ID alone.
 
 Before disk import, compare the live configuration with the retained identity:
 
@@ -302,7 +305,7 @@ Check the disk, boot order, administrator and network settings, then start the V
 ssh -F "$PVE_SSH_CONFIG" -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -o StrictHostKeyChecking=accept-new "$PVE_SSH_HOST" "qm start '$REQUESTED_VMID'"
 ```
 
-`ciuser=debian` uses the image's administrator with passwordless sudo; no guest password is set and no private SSH key enters Cloud-Init. Default native Cloud-Init package upgrades are left enabled, so first boot requires working guest DNS/egress. If an import, disk resize or configuration step fails, inspect the stopped VM's disks/configuration before resuming the missing step. Do not repeat imports blindly or destroy an unrelated volume. `qm terminal <VMID>` and the Proxmox console are the initial diagnostic paths if the guest cannot be reached.
+Cloud-Init uses Debian's `debian` account with passwordless sudo and no guest password. It receives only the public key. First boot needs DNS and HTTPS for its default package upgrades. After a disk or configuration failure, inspect the stopped VM before resuming the missing step; do not retry an import blindly or destroy an unrelated volume. If the guest is unreachable, use `qm terminal <VMID>` or the Proxmox console.
 
 ## Verify guest access and hand over
 
@@ -322,21 +325,21 @@ ssh -F "$PVE_SSH_CONFIG" -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -S no
 printf 'Retained UUID: %s; address: %s\n' "$UUID" "$HOST"
 ```
 
-Compare UUID, address and MAC with the retained record. Stop on any mismatch. Complete [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs) before first guest contact, then continue here at the next prompt. The root config automatically retains the first presented host key in `$WORK_DIR/known_hosts`; unexplained changed keys fail:
+Compare the native UUID and Cloud-Init IPv4 with the record. Check the bridge neighbor entry against the VM's configured MAC; the record does not retain a MAC. Stop on mismatch. Complete [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), then resume here at the next prompt. First contact retains the presented host key.
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" -S none -o ConnectTimeout=10 \
   "$CLUSTER_ID-node1" 'cloud-init status --wait'
 ```
 
-If `cloud-init status --wait` returns 2, inspect its degraded completion before continuing:
+Status `2` means degraded completion; inspect the details before proceeding. If the nonzero status closed the creation shell, reopen prepared Bash, re-enter the selected `base/` directory, wait for direnv and run only the settings block in [Prepare the host operation](#prepare-the-host-operation) to recover `HOST` and `DNS`. Keep using the retained VM; do not rerun creation.
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" \
   'cloud-init status --long; sudo -n tail -n 60 /var/log/cloud-init-output.log'
 ```
 
-An empty `errors` list with only the Proxmox-generated deprecated string `user` warning is not a failed guest installation; continue with the checks below on the same VM/disks. Other errors or incomplete modules require diagnosis at their owner before proceeding. Never reinitialize Cloud-Init or replace the VM merely to clear a warning.
+If `errors` is empty and the only warning is Proxmox's deprecated string `user` field, continue on the same VM and disks. Diagnose other errors or incomplete modules before proceeding. Do not reinitialize Cloud-Init or replace the VM to clear that warning.
 
 ### Guest identity and administrator access
 
@@ -375,9 +378,7 @@ Check that the root filesystem has grown to the selected disk and that RAM/disk 
 
 ### Enforce the selected LAN-only guest policy
 
-For a new guest requiring LAN-only admission, install the table below using the approved `configuration.allowedIPv4CIDRs`. It filters incoming uplink traffic before DNAT, so the boundary also covers K3s ServiceLB/NodePort traffic. Pod interfaces and K3s-owned rules remain untouched. Unsolicited IPv6 is denied; established replies allow DNS/HTTPS egress.
-
-For an existing policy, use [Check and maintain guest admission](#check-and-maintain-guest-admission) instead of repeating installation.
+If the approved LAN-only policy is not enforced upstream, install this guest table before K3s. It filters new uplink connections before DNAT, including ServiceLB/NodePort traffic, without changing pod interfaces or K3s rules. It denies unsolicited IPv6 and permits established replies. If the guest already has this table, [inspect or reload it](#check-and-maintain-guest-admission) instead.
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
@@ -449,7 +450,7 @@ Require an active service, the selected uplink/CIDRs in the live table and worki
 
 ### Enable automatic startup and continue
 
-Keep automatic startup disabled while preparing or diagnosing the guest. After guest access, egress and the selected guest policy above succeed, enable it for the prepared VM from the workstation, checking the retained native identity first. K3s follows afterward:
+Leave automatic startup off until guest access, egress and the selected admission policy pass. Compare the retained UUID first:
 
 ```bash
 REQUESTED_VMID=$(yq -er '.vms[strenv(VM_ID)].observed.vmid' "$VALUES")
@@ -465,7 +466,7 @@ ssh -F "$PVE_SSH_CONFIG" -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -o St
 ssh -F "$PVE_SSH_CONFIG" -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -o StrictHostKeyChecking=accept-new "$PVE_SSH_HOST" "qm config '$REQUESTED_VMID'"
 ```
 
-Require `onboot: 1` in the returned native configuration. After the actual guest address agrees with the selected address, record that observation and the API endpoint which the next procedure will establish:
+Require `onboot: 1`. If the live guest IPv4 already checked above matches the configured address, record it and the API endpoint to be created by K3s:
 
 ```bash
 export HOST
@@ -478,7 +479,9 @@ At the next prompt, follow [Install K3s](k3s.md#install-k3s) using the retained 
 
 ## Check and maintain guest admission
 
-After K3s exposes services, verify SSH/API access from an approved administration source and HTTP/HTTPS from an approved client through the real LAN route. From an available source outside the admitted CIDRs, verify that new connections are denied; inspect the guest counter alongside that attempt. If no such source is available, state that the denied path has not been exercised rather than inferring it from an allowed connection.
+After bootstrap and when service endpoints exist, check SSH/API from an approved administration source and HTTP/HTTPS from an approved client on the actual LAN route. From an available source outside the admitted CIDRs, verify that new connections are denied. If none is available, record the denial check as unexercised rather than inferring it from success on the allowed path.
+
+If the guest table enforces admission, inspect its live state and use its counter alongside the denied-route attempt:
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
@@ -487,7 +490,7 @@ ssh -F "$WORK_DIR/ssh.config" "$CLUSTER_ID-node1" \
   'sudo -n nft list table inet bartl_base; ip -6 address; ip -6 route'
 ```
 
-For the guest-owned policy, require `nftables.service` disabled/inactive and `bartl-base-lan.service` enabled/active, with the selected uplink/CIDRs in the live table. Repeat after a planned guest reboot; do not reboot as part of routine inspection. The `denied_uplink` counter includes all dropped uplink traffic, not just a particular test. These rules deny new IPv6 uplink traffic, including DNAT services, but cannot distinguish WAN traffic whose source an upstream NAT rewrites to an admitted LAN address.
+Require `nftables.service` disabled/inactive and `bartl-base-lan.service` enabled/active, with the selected uplink/CIDRs. Repeat the checks after a planned guest reboot; do not reboot for routine inspection. `denied_uplink` counts all dropped uplink traffic. The table cannot distinguish WAN traffic rewritten by upstream NAT to an admitted LAN source.
 
 To reload unchanged configuration, run these commands through the retained guest SSH account:
 
@@ -500,7 +503,7 @@ Reload replaces only this table and resets its counter. Stopping the oneshot ser
 
 ## Resume and inspect the machine
 
-Ordinary Kubernetes/application work uses the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) or [service instructions](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#work-with-a-service), without Proxmox credentials. To inspect the provider-owned machine, enter its `base/` directory and continue at the next prompt so `load_proxmox` selects the retained provider and observed VMID. Do not resolve a new image or replay creation.
+For provider inspection, start in the recorded cluster directory. Enter its `base/` directory, which selects the retained provider and observed VMID at the next prompt. Do not resolve a new image or replay creation. Use [ordinary cluster operation](../README.md#work-with-an-existing-cluster) for Kubernetes and applications without Proxmox credentials.
 
 ```bash
 cd "$CLUSTER_WORK_DIR"
@@ -518,9 +521,9 @@ An absent VM or UUID mismatch stops management. Reconcile ownership with the pro
 
 ## Remove the selected cluster
 
-This deletes the selected managed VM and its attached VM-owned disks, including node-local application state. First complete the README's [cluster-removal prerequisites](../README.md#remove-the-selected-cluster), including application finalization or source retirement, retention decisions, exact service-DNS cleanup and certificate cleanup, and approve this exact loss. Do not stop or delete the Proxmox host, its shared bridge, pool or unrelated guests.
+This destroys the selected VM and its attached VM-owned disks. Complete [Base's removal prerequisites](../README.md#remove-the-selected-cluster) and confirm authorization for that exact loss. Leave the host, shared bridge, storage pools and unrelated guests in place.
 
-Enter provider scope and run the live UUID check in **Resume and inspect the machine**. Inspect the selected record, dependent deployments and native disks/snapshots:
+Run the [live UUID check in machine scope](#resume-and-inspect-the-machine). Inspect the selected record, dependent deployments and native disks/snapshots:
 
 ```bash
 yq -e '.clusters[strenv(CLUSTER_ID)].ownership == "managed" and
@@ -532,7 +535,7 @@ ssh -F "$PVE_SSH_CONFIG" -o "UserKnownHostsFile=\"$WORK_DIR/known_hosts\"" -o St
 
 Confirm every attached disk belongs to this VM and may be destroyed. Native `qm destroy` removes attached disks; do not attach shared/external volumes to this profile and then assume the ownership field protects them. For interrupted preparation, inventory unused/imported volumes separately and authorize their disposal explicitly; do not use a blanket purge of matching volume names.
 
-Exclude concurrent inventory/provider changes until cleanup is complete. Before shutdown or deletion, check the single-node scope and protected-input consumers. A credential owned by a retiring VM, cluster or deployment must have no surviving consumers. Stop and settle that dependency explicitly; do not delete the binding or silently transfer ownership.
+Prevent concurrent changes to the inventory and Proxmox resources until cleanup finishes. Stop unless this VM is the cluster's only node. If anything you plan to keep still uses credentials owned by a retiring resource, resolve that dependency first; do not silently transfer ownership.
 
 ```bash
 set -euo pipefail
@@ -600,7 +603,7 @@ yq -i '
 cd "$WORK_DIR"
 ```
 
-The selected cluster, VM and deployments and their resource-bound SSH, protected-input, storage and TLS selections are removed from `installation.yaml`. Surviving owners retain their unrelated consumers; an emptied consumer list is omitted. Recovery points referencing removed deployments are cleared from inventory, not from backup storage. Keep shared SSH identities, provider bindings, networks, service configuration, backup repositories and other installation entries. This does not delete encrypted entries, their history or protected local files; disposal remains a separate retention decision.
+The record update removes the selected cluster, VM and deployments, their scoped bindings and recovery-point references, preserving unrelated entries and consumers. It does not erase encrypted entries, local protected files, stored backups or their history. Those require a separate retention decision.
 
 ## Native references
 

@@ -1,6 +1,8 @@
 # Hetzner single-node VM
 
-Start at the [Base README](../README.md#get-the-base-recipe), select or create the installation, then follow this provider procedure. Use workstation Bash with direnv enabled and the [Hetzner tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#hetzner-operations). Creation needs an unused managed Debian 13 amd64 VM record and permission to create the VM, primary IPs and dedicated firewall in the selected project.
+Provision one Debian 13 amd64 VM with a dedicated firewall, then hand it to K3s. Start in the [selected installation root](../README.md#select-the-installation-for-the-new-cluster) with workstation Bash, its root `.envrc` loaded, the [Hetzner tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#hetzner-operations) and authority to create the VM, primary IPs and firewall in the selected project.
+
+For an existing VM, use the retained IDs and [selected provider access](#selected-provider-access). For address changes use [the firewall update](#if-your-public-ip-changed); for disposal use [cluster removal](#remove-the-selected-cluster). Do not register or create again for either task.
 
 ## Register the Hetzner project
 
@@ -10,9 +12,7 @@ Inspect the recorded providers:
 yq '.providers // {}' "$VALUES"
 ```
 
-If the intended project is already recorded, keep its entry name for the cluster configuration below and skip the registration block.
-
-Otherwise, choose an unused entry name, the Hetzner project and one already supplied token source. Keep an explicitly selected `HETZNER_CREDENTIAL`; otherwise the example defaults to an encrypted entry in the installation's selected pass store. Select `{"file":"/absolute/path/to/provider-token"}` for an independently retained token file, or `{"environment":"ACME_HETZNER_TOKEN"}` for an explicitly supplied, distinct environment variable:
+If the intended project is recorded, keep that entry and credential binding and skip registration. Otherwise select an unused entry name, the project and one supplied token reference. The example uses an existing encrypted `passEntry`. For independent access set `HETZNER_CREDENTIAL` to `{"file":"/absolute/path/to/provider-token"}` or `{"environment":"ACME_HETZNER_TOKEN"}` before running the block.
 
 ```bash
 export PROVIDER_ENTRY=hetzner
@@ -26,17 +26,17 @@ yq -i '.providers[strenv(PROVIDER_ENTRY)] = {
 }' "$VALUES"
 ```
 
-`HETZNER_PROJECT` records the intended project; it does not select it. The referenced token determines the actual project. Keep an existing provider's credential binding rather than replacing it when adding a cluster.
+`HETZNER_PROJECT` records the intended project. The token determines which project `hcloud` actually reaches; recording a name does not verify its scope.
 
 ## Selected provider access
 
-The `base/.envrc` administration context file reads only the selected VM's provider credential reference and exports its token for native `hcloud`. A `passEntry` requires `pass` and the installation's configured `credentials.passStore`; a `file` contains the token itself and may be absolute or installation-relative. An `environment` source must name a separately supplied variable, such as `ACME_HETZNER_TOKEN`, not loader-owned `HCLOUD_TOKEN`. All three sources are read again on inventory reload. No provider token is selected at installation, cluster or application scope.
+At the next prompt in the selected cluster's `base/` directory, direnv reads that VM's provider credential into `HCLOUD_TOKEN`. A `passEntry` needs `pass` and the configured sibling store; a token `file` may be absolute or installation-relative. An `environment` source must be separately supplied, not `HCLOUD_TOKEN`. The loader rereads the source on inventory reload and selects no provider token outside machine scope.
 
-The loader uses `HCLOUD_CONFIG=/dev/null` and clears inherited provider context, endpoint and default SSH-key choices. It preserves native operation preferences and does not change `GNUPGHOME`, `SSH_AUTH_SOCK` or the agent's authorized keys. Missing, invalid or undecryptable selected credentials disable provider access without restoring another project's token; Kubernetes and SSH remain independent. Fix the selected credential source and reload direnv before continuing. Never infer the project from a personal CLI context.
+The loader uses `HCLOUD_CONFIG=/dev/null`, clears inherited context, endpoint and default SSH-key choices, and preserves native operation preferences, `GNUPGHOME` and the SSH agent. On missing, invalid or undecryptable credentials, fix the selected source and reload direnv. Provider access does not fall back to another project, and Kubernetes and SSH remain independent.
 
 ## Define the new cluster
 
-Choose an unused `cluster-N` key and installation-local VM identifier, an existing provider entry, and the server location and size. Follow the [new-VM naming convention](../README.md#choose-the-provider). For a second cluster, use `cluster-2` and `vm-2`.
+Choose unused cluster and VM IDs and directories, following the [new-VM naming convention](../README.md#choose-the-provider), and select the location and size. Set `CLUSTER_PROVIDER` to the registered entry above. For example, a second cluster may use `cluster-2` and `vm-2`.
 
 ```bash
 export NEW_CLUSTER_ID=cluster-1
@@ -90,18 +90,18 @@ direnv allow "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
 cd "$WORK_DIR/clusters/$NEW_CLUSTER_ID/base"
 ```
 
-Continue at the next prompt. The `base/.envrc` administration context file loads the VM's provider context. Use creation only for an unprovisioned VM; resume existing resources by their recorded IDs.
+At the next prompt, `base/.envrc` loads the selected provider. Run creation only for a new VM and firewall; reconcile any partial provider results before retrying.
 
 ## Create the VM with Hetzner
 
-At the next prompt after entering `base/`, [selected provider access](#selected-provider-access) is already bound. Verify the record and project authorization without displaying its token:
+From `base/` after activation, check the selected reference and confirm that the token was issued for the intended project. The block shows the recorded reference, not the token; nonempty is not proof of authorization:
 
 ```bash
 yq '.providers[strenv(PROVIDER)] | {"scope": .scope, "credentials": .credentials}' "$VALUES"
 test -n "${HCLOUD_TOKEN:-}"
 ```
 
-Use the approved administrator public key, not an arbitrary available identity. Supply its absolute file path as `SSH_PUBLIC_KEY_FILE`; onboarding may already have selected it. The file must contain only the executing operator's one approved public key. An approved single-key file can be used directly, without copying it. List the registered provider keys and select the name whose fingerprint matches:
+Set `SSH_PUBLIC_KEY_FILE` to the absolute path of the executing administrator's single approved public key. Select the registered key with the same fingerprint:
 
 ```bash
 : "${SSH_PUBLIC_KEY_FILE:?Supply the approved administrator public-key file}"
@@ -112,11 +112,9 @@ export SSH_KEY_NAME
 hcloud ssh-key describe "$SSH_KEY_NAME"
 ```
 
-Confirm that the provider and file fingerprints match. Reuse that provider key; missing access does not authorize creating a replacement key or selecting another identity.
+Require matching fingerprints. Check the prepared agent with `ssh-add -E md5 -l`. For independent private-key access instead, set `SSH_PRIVATE_KEY_FILE` to the approved existing absolute path and check it with `ssh-keygen -E md5 -lf "$SSH_PRIVATE_KEY_FILE"`. Do not substitute or create a key if the approved identity is unavailable.
 
-Use the prepared workstation's authorized SSH agent and defaults. Verify the approved fingerprint is available with `ssh-add -E md5 -l`; do not select an arbitrary agent key or generate a client public-key selector. For deliberately independent private-key access instead, set `SSH_PRIVATE_KEY_FILE` to the approved existing absolute path and verify its fingerprint with `ssh-keygen -E md5 -lf "$SSH_PRIVATE_KEY_FILE"`.
-
-The creation block installs the approved operator public key on the server. If additional administrators were approved, also match their public keys to registered provider keys and repeat `--ssh-key` for each of those names in `hcloud server create`.
+For each additional approved administrator, match their public key to a registered key and repeat `--ssh-key` for its name in `hcloud server create`.
 
 Inspect the selected size/location and confirm that the derived server name `$VM_NAME` is unused:
 
@@ -126,7 +124,7 @@ hcloud location describe "$LOCATION"
 hcloud server list
 ```
 
-This Hetzner profile admits SSH/API from your current public IPv4 only and HTTP/HTTPS from public IPv4/IPv6 clients. Confirm these are the authorized administrator and application networks. Create a dedicated firewall and record its ID immediately:
+Confirm the authorized policy: TCP 22/6443 from your current public IPv4 only; TCP 80/443 from public IPv4/IPv6 clients. Create and immediately record the dedicated firewall:
 
 ```bash
 ADMIN_IPV4=$(curl --ipv4 --fail --silent --show-error https://api.ipify.org)
@@ -165,7 +163,7 @@ yq -i '.vms[strenv(VM_ID)].observed = (strenv(OBSERVED) | from_json) |
 yq '.vms[strenv(VM_ID)].observed' "$VALUES"
 ```
 
-Continue at the next prompt to load the observed IDs. If creation succeeded but recording failed, reconcile the returned resources through the provider API before continuing; do not create another VM.
+Continue at the next prompt to load observed IDs. If a VM, primary IP or firewall was created but not recorded, reconcile the returned resources before continuing. Do not repeat creation to resolve an uncertain result.
 
 ## Prepare SSH access
 
@@ -177,7 +175,7 @@ HOST=$(yq -er '.vms[strenv(VM_ID)].observed.primaryIPv4.address' "$VALUES")
 hcloud server describe "$ID"
 ```
 
-Compare the displayed ID, name and address with the record. Before connecting, complete [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), then continue here at the next prompt. The one root config uses the [Operator manual's installation TOFU defaults](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh): first contact automatically retains the presented key in `$WORK_DIR/known_hosts`; unexplained changed keys fail.
+Match the displayed ID, name and address to the record. Complete [Retain guest SSH connection inputs](../README.md#retain-guest-ssh-connection-inputs), then resume here at the next prompt. Under the [installation SSH trust policy](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh), OpenSSH records the first host key it sees (trust on first use, TOFU).
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" -S none "$CLUSTER_ID-node1" 'cloud-init status --wait'
@@ -208,9 +206,9 @@ REMOTE
 test "$(ssh -F "$WORK_DIR/ssh.config" -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" hostname -s)" = "$VM_NAME"
 ```
 
-Require the recorded Debian 13 amd64 server, its expected address and selected compute/disk capacity. The dedicated firewall must be attached to this VM, with TCP 22/6443 restricted to the authorized administrator IPv4/32 and TCP 80/443 public in this profile. No other attached rule may expose the API. Confirm outbound DNS and HTTPS access for Debian packages, the pinned K3s installer, image registries and charts. Application-specific dependencies may need additional egress. Node-local disk capacity must cover the selected applications, image downloads and reconstruction staging; this VM provides no replicated storage or host-loss persistence.
+Require Debian 13 amd64, the retained VM hostname and expected addresses, compute and disk capacity. Allow room for the applications, images and reconstruction staging. Verify DNS and HTTPS egress for Debian, K3s, image registries and charts, plus any application-specific dependencies.
 
-The hostname check must match the retained VM before continuing to K3s. The approved public key supplied to provisioning remains on the VM; normal client authentication continues through the prepared workstation.
+Require the dedicated firewall to be attached to this VM and to enforce the policy above. No other attached rule may expose the API.
 
 ## Continue with K3s
 
@@ -262,7 +260,7 @@ Require TCP 22/6443 to allow only your new IPv4/32. Return to cluster scope with
 
 ## Remove the selected cluster
 
-This removes one fully provisioned single-node cluster created by this recipe: its VM, dedicated firewall and primary IPs, destroying node-local application data. First complete the README's [cluster-removal prerequisites](../README.md#remove-the-selected-cluster), including application finalization or source retirement, retention decisions, exact service-DNS cleanup and certificate cleanup.
+This procedure removes one fully provisioned cluster's VM, primary IPs and dedicated firewall. Complete [Base's removal prerequisites](../README.md#remove-the-selected-cluster) before entering machine scope.
 
 From the prepared cluster directory, select its machine context:
 
@@ -283,9 +281,9 @@ hcloud primary-ip describe "$IPV6_ID"
 hcloud firewall describe "$FIREWALL_ID"
 ```
 
-Confirm that these resources belong to the selected installation and have no other consumers. The VM, both IPs and firewall must be managed, not external/shared resources. Confirm retirement and data disposition for every displayed deployment; their records will be removed too.
+Confirm the VM, IPs and firewall are the recorded managed resources, with no other consumers, and that every displayed deployment is retired with its data disposition settled.
 
-Exclude concurrent inventory/provider changes until cleanup is complete. Before any provider deletion, check the single-node scope and protected-input consumers. A credential owned by a retiring VM, cluster or deployment must have no surviving consumers. Stop and settle that dependency explicitly; do not delete the binding or silently transfer ownership.
+Prevent concurrent changes to the inventory and Hetzner resources until cleanup finishes. Stop unless the selected server is the cluster's only node. If a surviving resource still uses credentials owned by a resource you plan to delete, resolve that dependency first; do not silently transfer ownership.
 
 ```bash
 set -euo pipefail
@@ -347,4 +345,4 @@ yq -i '
 cd "$WORK_DIR"
 ```
 
-The selected cluster, VM and deployments and their resource-bound SSH, protected-input, storage and TLS selections are removed from `installation.yaml`. Surviving owners retain their unrelated consumers; an emptied consumer list is omitted. Recovery points referencing removed deployments are cleared from inventory, not from backup storage. Shared SSH identities, providers, networks, service configuration and other bindings remain. This does not delete encrypted entries, their history, local protected files or stored backups; their disposal requires a separate retention decision.
+After successful absence checks, the record update removes the selected cluster, VM and deployments, their scoped bindings and recovery-point references, preserving unrelated entries and consumers. It does not erase encrypted entries, local protected files, stored backups or their history. Those require a separate retention decision.

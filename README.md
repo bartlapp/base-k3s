@@ -1,22 +1,21 @@
 # K3s base
 
-An example base for Bartlized services: independent single-node K3s clusters on Hetzner or Proxmox, each running on a Debian 13 amd64 VM with Traefik, node-local storage, NetworkPolicy and cert-manager. Each pass through this recipe adds one cluster to the installation.
+Base creates independent single-node K3s clusters, one Debian 13 amd64 VM per cluster, on Hetzner or Proxmox. It supplies Traefik, NetworkPolicy and cert-manager. Storage is node-local: there is no HA, replication or host/provider-loss guarantee. Application packages own backups and reconstruction.
 
-Keep actual installation records, protected inputs and raw qualification output outside this product repository.
+Keep actual installation records, protected inputs and raw qualification output outside this product repository. For changes to the recipe or loader, see [repository instructions](AGENTS.md).
 
-For changes to the recipe or context tools, start at [repository instructions](AGENTS.md).
-
-- [Prerequisites](#prerequisites)
-- [Create a cluster](#get-the-base-recipe)
-- [Daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation)
-- [Follow Kubernetes events](#follow-kubernetes-events)
-- [Remove a cluster](#remove-the-selected-cluster)
+- New cluster: [prepare the workstation](#prerequisites), [get Base](#get-the-base-recipe), [select the installation](#select-the-installation-for-the-new-cluster) and [provision with one provider](#choose-the-provider).
+- Existing cluster: [resume operation or recover access](#work-with-an-existing-cluster), without provisioning again.
+- Service inputs: [service DNS](#prepare-service-dns), [TLS](docs/k3s.md#prepare-an-application-certificate) and [external PVCs](docs/k3s.md#render-an-external-pvc).
+- Disposal: [remove only the selected cluster](#remove-the-selected-cluster) after its services are retired.
 
 ## Prerequisites
 
-Use workstation Bash with the [common operator tools](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-the-workstation) and [direnv hooked into Bash](https://direnv.net/docs/hook.html). Use the selected provider procedure for its additional tools, administrative access, networking and VM prerequisites. Using retained cluster access requires neither provider CLI nor provider credentials. This base supplies node-local persistence, not HA, replicated storage or a host/provider-loss guarantee; application packages own backups and reconstruction.
+Use [prepared workstation Bash](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#one-time-workstation-preparation) with direnv enabled. Run the [common workstation checks](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#check-the-workstation) and the additional checks for your provider and access method. Provider administration needs its own tools and authority; retained Kubernetes access does not.
 
 ## Get the Base recipe
+
+Use the retained recipe checkout for an existing installation. This block obtains a checkout for new provisioning or for [supplied cluster access](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access). For supplied access, stop after setting `BASE_REPO` and return to that procedure; do not provision a VM.
 
 ```bash
 set -euo pipefail  # Stop creation on command, variable or pipeline errors.
@@ -30,7 +29,14 @@ export BASE_REPO="$PWD"
 
 ## Select the installation for the new cluster
 
-Choose one starting condition. Both paths continue at [Choose the provider](#choose-the-provider).
+Run one starting path below. Wait for the next prompt after entering the installation so the root `.envrc` loads `WORK_DIR`, `VALUES` and retained access.
+
+Independently supplied credentials and a protected native kubeconfig do not require installation Git repositories or `pass`. For the optional [two-repository path](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retain-local-repositories), check the following **before provisioning**:
+
+- The installation and encrypted sibling store are separate Git repositories with approved access.
+- `credentials.passStore` names the sibling directory, and `PASSWORD_STORE_DIR` points there after direnv activation.
+
+The new-installation block creates a directory and an initial record, not these repositories. If you already have the pair and its installation record, use the existing installation path.
 
 ### Use an existing installation
 
@@ -40,7 +46,7 @@ Enter its actual installation root, which already contains `installation.yaml` a
 cd "$HOME/bartl/acme/acme-installation"
 ```
 
-Continue at the next prompt so direnv loads the retained installation choices. Do not run the new-installation block.
+At the next prompt, skip the new-installation block and [choose the provider](#choose-the-provider).
 
 ### Create a new installation
 
@@ -73,28 +79,28 @@ cat .envrc
 direnv allow
 ```
 
+Continue at the next prompt. The directory now contains the record and reviewed root loader, not a VM or Kubernetes access.
+
 ## Choose the provider
 
-Follow one complete provider procedure to establish a new VM and retained SSH access, then continue with the [common K3s procedure](docs/k3s.md#install-k3s):
+Choose one provider and follow its procedure through the VM and SSH checks. It hands over the retained guest SSH alias and IPv4 API endpoint to the common K3s procedure.
 
-- [Hetzner](docs/hetzner.md): register the project, record and create a VM with a dedicated firewall, verify its access policy and prepare root SSH.
-- [Proxmox](docs/proxmox.md): register the selected host, prepare the Debian VM and routed IPv4 access, verify capacity/persistence and retain its administrator SSH access.
+- [Hetzner](docs/hetzner.md): project access, public VM and dedicated firewall.
+- [Proxmox](docs/proxmox.md): existing hypervisor, VM and routed IPv4 access.
 
-Both paths retain the VM identity, IPv4 API endpoint and SSH access, then hand over to the common K3s procedure. Provider networking and removal stay with the selected provider.
-
-New VMs use `<customer>-cNn1` as their provider name, guest hostname and initial Kubernetes node name. Choose a stable positive `N` through the new cluster key `cluster-N`; Base currently creates only node `n1` per cluster. Numbers are identities, not map positions: removing another cluster does not renumber them. If a customer has several installations, allocate noncolliding cluster numbers for new VMs. Retain the resulting name in `vms.<id>.configuration.name`; resumption uses recorded names unchanged.
+Choose a stable unused `cluster-N` with a positive `N`. The provider name, guest hostname and initial Kubernetes node name are `<customer>-cNn1`; this recipe creates only node `n1`. Avoid name collisions across the customer's installations. Removing a cluster does not renumber the others. Resume with the recorded `vms.<id>.configuration.name`, not a new derivation.
 
 ## Install K3s
 
-After provider preparation, follow [the common K3s procedure](docs/k3s.md#install-k3s) from cluster scope. It includes [workstation access](docs/k3s.md#enable-workstation-access), [cert-manager installation](docs/k3s.md#install-certificate-management), [verification](docs/k3s.md#verify-the-base) and [handover](docs/k3s.md#retain-access-and-continue). Applications consume configured TLS Secrets. Prepare separate [DNS-01 issuance](docs/k3s.md#prepare-dns-01-issuance) through hosting.de and the upstream lego webhook with restricted rendered RBAC, then [each application certificate](docs/k3s.md#prepare-an-application-certificate). Independently supplied certificates remain supported.
+After the provider handoff, [install K3s](docs/k3s.md#install-k3s) from the selected cluster directory. That procedure bootstraps the node, prepares workstation access, installs cert-manager and verifies the result. Its [handover](docs/k3s.md#retain-access-and-continue) leads to service installation or concludes a base-only run. Installing cert-manager alone does not issue certificates.
 
 ## Reconstruct direnv context files
 
-For a fresh checkout, retain the reviewed root `.envrc` as executable delivery code and `installation.yaml` as configuration authority. Enter the root and wait for activation; SSH configuration, public TLS trust and per-shell Kubernetes configuration derive there. OpenSSH's local `known_hosts` is preserved, not reconstructed. If cluster/administration/deployment context files were not retained, prepare them from the record below before using those directories. This creates only local context files, not infrastructure. Do not ignore the root `.envrc` in Git.
+Use this only to rebuild missing local context files, not to recover workloads or provision resources. Start at the installation root with the approved root `.envrc` and `installation.yaml` in place; wait for direnv to load them. Retain the root `.envrc` as delivery code. Activation rebuilds `ssh.config`, public TLS trust and the per-shell Kubernetes config; it does not reconstruct `known_hosts`.
 
-Direnv context files (`.envrc`) activate the installation, cluster, administration or deployment context when entering a directory. The root `.envrc` implements loading; the smaller context files invoke it and select the relevant context. Deployment context files additionally select the recorded package, namespace and release. Their explicit command targets remain independent of interactive public-profile context and namespace selection.
+The small `.envrc` files below call the root loader and select recorded IDs. They add no configuration. Deployment files select recorded package targets independently of the terminal's interactive context and namespace.
 
-Select one recorded cluster; commands refuse existing context files instead of overwriting local work:
+Start with one recorded cluster. Run only the blocks for missing files; they refuse to overwrite existing files.
 
 ```bash
 set -euo pipefail
@@ -109,7 +115,7 @@ cat "$CLUSTER_DIRECTORY/.envrc"
 direnv allow "$CLUSTER_DIRECTORY"
 ```
 
-For Base's supported self-managed single-node machine scope, derive the administration context file without assuming Hetzner:
+For a Base-managed single-node cluster, derive the provider `base/` context from the recorded VM. Skip this block for supplied or provider-managed Kubernetes access.
 
 ```bash
 export SELECTOR_VM SELECTOR_PROVIDER
@@ -126,7 +132,7 @@ cat "$CLUSTER_DIRECTORY/base/.envrc"
 direnv allow "$CLUSTER_DIRECTORY/base"
 ```
 
-Skip machine scope for externally supplied/provider-managed cluster access. For each recorded application deployment, select its ID and derive the ordinary or nested replacement context file:
+For each application with a missing deployment context file, select its recorded deployment. The same block handles the ordinary and nested replacement paths.
 
 ```bash
 export DEPLOYMENT=forgejo
@@ -150,21 +156,21 @@ cat "$SELECTOR_DIRECTORY/.envrc"
 direnv allow "$SELECTOR_DIRECTORY"
 ```
 
-Enter the selected directory and wait for the next prompt. Follow the displayed recorded-version package instructions with its retained `KUBE_CONTEXT`, deployment and namespace. Keep generated context files rebuildable or retain their reviewed code.
+Enter the rebuilt directory and wait for the next prompt. For applications, use the displayed exact-version instructions; for machine administration, continue below. Retain reviewed context files or rebuild them from the record when needed.
 
 ## Work with an existing cluster
 
-Use the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) for interactive Kubernetes and native SSH, or [service operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#work-with-a-service) for application work. This recipe owns provider maintenance, context-file reconstruction and access preparation below; do not repeat provisioning to resume an installation.
+For routine work, use the Operator manual's [daily Kubernetes and SSH procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) or [recorded service procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#work-with-a-service). See [events and service logs](#follow-kubernetes-events) for diagnosis. Do not repeat provisioning.
 
-Once the workstation is prepared, use ordinary `cd` and the normal direnv prompt hook. The installation loader replaces inherited Kubernetes/password-store access and clears native Helm/Kubernetes target and authentication overrides, including kubectl preferences that can inject flags. It leaves the selected GPG identity, SSH agent and native operation preferences unchanged; Helm registry/cache configuration remains available for artifact acquisition. Leaving the installation restores the caller's environment.
+For a fresh workstation, retrieve the [retained installation and protected inputs](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retrieve-installation-repositories), or obtain the independently supplied record and native access. [Rebuild missing context files](#reconstruct-direnv-context-files), not the cluster. If the infrastructure is lost, prepare an independent target and follow the [service recovery and activation procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/application-contract.md#service-recovery-and-activation) and each package's recovery instructions. Base does not restore application data or authorize cutover.
 
 ### If your administrative address changed
 
-For Hetzner, [update the administrator IPv4 allowance](docs/hetzner.md#if-your-public-ip-changed). For Proxmox, check whether the new address is still within the admitted networks; [guest admission maintenance](docs/proxmox.md#check-and-maintain-guest-admission) owns any approved policy change.
+For Hetzner, [update the administrator IPv4 allowance](docs/hetzner.md#if-your-public-ip-changed). For Proxmox, [check guest admission](docs/proxmox.md#check-and-maintain-guest-admission) and change only an approved policy.
 
 ### Machine administration
 
-Select the recorded cluster's `base/` directory for provider administration, then wait for the next prompt. Its administration context file calls `load_hetzner` or `load_proxmox`; Hetzner scope binds [only the selected provider's credentials](docs/hetzner.md#selected-provider-access), while Proxmox scope selects the retained node, SSH config/host and observed VMID. Return to cluster scope for the common K3s procedure. Explicit native SSH also works without the workstation adapter:
+From the recorded cluster directory, enter `cd "$CLUSTER_WORK_DIR"` and wait for the next prompt. Use [Hetzner access](docs/hetzner.md#selected-provider-access) or [Proxmox machine inspection](docs/proxmox.md#resume-and-inspect-the-machine). Return to cluster scope for Kubernetes. Native guest SSH works without the workstation adapter:
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" "$CLUSTER_ID-node1"
@@ -174,23 +180,23 @@ Run `exit` in the VM shell to return to the workstation before changing scope.
 
 ## Enable public Kubernetes profiles
 
-This optional access mode uses native Kubernetes exec authentication: `pass show` decrypts the stored `ExecCredential` and returns it directly to the Kubernetes client. No credential plugin, lifecycle hook, daemon or plaintext credential cache is required. Install `pass`, `jq`, `openssl` and `shasum` in addition to the workstation prerequisites. Keep the existing `GNUPGHOME`; authorize its identity for the installation's protected store beforehand. The loader never selects a keyring or changes GPG cache policy.
+This optional mode uses native Kubernetes exec authentication: `pass show` sends the decrypted `ExecCredential` directly to the client without a plaintext cache. It needs `pass`, `jq`, `openssl`, `shasum`, an authorized keyring for the installation's store and writable temporary storage for the nonsecret working kubeconfig.
 
-A writable temporary directory is required for the nonsecret working kubeconfig. If no safe working file can be created, native clients are disabled rather than falling back to another target.
-
-The [one-time workstation setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#install-and-configure) initializes `BARTL_SHELL_SESSION` before the normal direnv hook in each interactive Bash. Keep that value; do not assign it in `.envrc`. For an already open Bash without it, initialize it once before entering the installation:
+The [one-time workstation setup](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#install-and-configure) initializes `BARTL_SHELL_SESSION` before the direnv hook. Do not set it in `.envrc` or replace it when switching installations. For an already open Bash without it, initialize it once before entering the installation:
 
 ```bash
 export BARTL_SHELL_SESSION="$$-$(openssl rand -hex 16)"
 ```
 
-Set `credentials.passStore` to the installation's sibling pass-store directory name. For every participating cluster, retain its full `kubeconfig.context`, `observed.api.endpoint`, inline `kubeconfig.access.certificateAuthorityData` (base64 PEM certificates), optional `access.namespace` and `access.interactiveMode` (`Never` by default, or `IfAvailable`), and `kubeconfig.credential.passEntry` naming encrypted `client.authentication.k8s.io/v1` `ExecCredential` JSON. `Always` is unsupported. Inline `access` and `credential.passEntry` are a required pair for pass-backed access. Public inputs live directly in `installation.yaml`. A context-only record is valid before bootstrap or for an independently supplied native kubeconfig at `clusters/<id>/base/kubeconfig`.
+For each participating cluster, the record pairs inline `kubeconfig.access` with `kubeconfig.credential.passEntry`. It retains the full context, `observed.api.endpoint`, the public CA as base64 PEM and any selected namespace. `access.interactiveMode` defaults to `Never`; `IfAvailable` is supported, `Always` is not. The sibling store named in `credentials.passStore` holds the referenced `client.authentication.k8s.io/v1` `ExecCredential`.
 
-A supplied native file must already have a selected context and server; the loader never modifies it. Before bootstrap, with missing/incomplete native access, or before choosing a public profile, native clients receive an explicit disabled context rather than `/dev/null`, which would permit client-go's default-target fallback.
+To prepare these inputs from a protected native kubeconfig, continue below. Without inline profiles, a context-only record can use a native file at `clusters/<id>/base/kubeconfig`; it must have a selected context and server. The loader does not modify that file.
 
 ### Retain first or existing native access
 
-Use this after [first workstation access](docs/k3s.md#enable-workstation-access) or the Operator manual's [supplied-cluster handoff](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access) for a new two-store installation. Use the prepared workstation and start in the prepared cluster directory with the current Base `.envrc` installed at the installation root. Prepare/select the approved encrypted sibling store through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#select-the-operating-identity) before inserting anything. Keep the workstation's existing `BARTL_SHELL_SESSION`; access conversion does not initialize or reset it. Verify the store's existing recipients against the intended access grant; this procedure does not initialize a store, change recipients or rotate credentials. Use the protected working kubeconfig containing a token or certificate/key; native flattening embeds referenced CA/certificate/key files. Unsupported plugin-only authentication, impersonation, proxy and TLS overrides stop before inserting credentials or changing the record. Request supported access from the administrator; there is no plugin adapter. A complete independently supplied native kubeconfig remains an alternative without `pass`.
+Start in the prepared cluster directory after [first workstation access](docs/k3s.md#enable-workstation-access) or [supplied native access preparation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#prepare-supplied-native-access). The protected working copy must be at `$CLUSTER_WORK_DIR/kubeconfig`, with a token or certificate/key; native flattening embeds referenced CA/certificate/key files. Unsupported plugin-only authentication, impersonation, proxy and TLS overrides stop before any credential or record write. Request supported access rather than adding an adapter.
+
+Before running the block, confirm the approved sibling store and its existing recipients under [Select the operating identity](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#select-the-operating-identity). Keep the existing shell identifier. This converts access; it does not initialize the store, change recipients or rotate credentials.
 
 ```bash
 set +x
@@ -243,33 +249,33 @@ unset PUBLIC_ACCESS
 direnv reload
 ```
 
-Continue at the next prompt, then follow [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) from installation root. Require the intended cluster's nodes through the newly selected context. Only after that check, remove the now-unneeded first-access plaintext kubeconfig (`rm -- "$SOURCE_KUBECONFIG"`); it is not a third authority. Do not copy the generated terminal kubeconfig back into the installation. On resumption reuse the retained access inputs and encrypted ExecCredential, not this preparation procedure.
+At the next prompt, follow [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) from the installation root. Require the intended cluster's nodes through the newly selected context. Only then remove the now-unneeded plaintext copy with `rm -- "$SOURCE_KUBECONFIG"`. Never retain the generated terminal kubeconfig as an input. On resumption reuse the record and encrypted `ExecCredential`. If you came from Base bootstrap, [return to the saved cluster directory](docs/k3s.md#return-from-two-store-access-preparation).
 
 ### Selection, reload and failures
 
-The root exposes every declared inline public access record in one writable, nonsecret `KUBECONFIG`, never merged with personal configuration. Cluster/user names in that projection are the retained full context, avoiding collisions from native `default` names. No cluster is selected initially: the deliberately missing `__base_access_disabled__` current-context makes ordinary kubectl fail locally until `kubectx` selects one. In this mode, `load_cluster` and `load_deployment` preserve this interactive selection while still exporting `KUBE_CONTEXT`, namespace and other metadata for explicit package commands. Context-only installations use their independently supplied native files at cluster scope; before bootstrap, those files do not yet exist.
+The loader replaces inherited Kubernetes and password-store access, clears native Helm/Kubernetes target and authentication overrides (including kubectl preferences that inject flags), and preserves the GPG identity, SSH agent, ordinary native operation preferences and Helm registry/cache configuration. Leaving restores the caller's environment.
 
-The internal disabled-context name `__base_access_disabled__` is reserved and cannot be a retained cluster context.
+When any inline profile is present, the root projects all inline profiles into one nonsecret per-shell `KUBECONFIG`. Full retained contexts name the entries; no personal config is merged. Without an interactive selection, the reserved `__base_access_disabled__` current context makes untargeted kubectl fail locally until `kubectx` selects one. Cluster and deployment directories do not change that interactive selection; package commands use their explicit context and namespace. A cluster with only a native kubeconfig in such an installation must use that file explicitly; it is not in the public projection.
 
-Each shell has its own disposable public kubeconfig. Retained inline access inputs and encrypted pass entries remain authoritative. Context and namespace survive subdirectory changes and unchanged reloads. Leaving and re-entering the same unchanged installation in the same shell can retain selection. Changing the installation or its projected public inputs resets selection.
+Without inline profiles, cluster scope selects its retained native file when usable. Missing or incomplete access disables native clients rather than using `/dev/null` and risking a client-go default-target fallback. A missing safe writable working file also disables access.
 
-Later activations remove recognized working files only for confirmed dead same-user shells; live or uncertain owners and unexpected files are left alone. Temporary-directory cleanup may also remove these nonsecret working copies.
+Context and namespace survive unchanged reloads and subdirectory changes and can survive leaving and re-entering the same unchanged installation in the same shell. Changing installations or projected inputs resets them. Later activation removes only recognized working files of confirmed dead same-user shells. Temporary-directory cleanup may also remove these disposable files.
 
-On activation, the loader validates inline access and decrypts every referenced ExecCredential without printing or writing it. Authentication uses the installation's sibling `PASSWORD_STORE_DIR`. Invalid records, missing credentials, denied decryption or an invalid/dead shell identifier disable Kubernetes access with a visible error and clear command metadata, without restoring a personal target. Correct the input or unlock the inherited identity and run `direnv reload`; other shells are unaffected. SSH remains independent: a readable reviewed root `ssh.config` is selected through `BARTL_SSH_CONFIG` even when Kubernetes or pass validation fails. Without that file, there is no previous-installation SSH fallback.
+Activation validates the record and decrypts referenced ExecCredentials without printing or writing them. Invalid input, denied decryption, missing credentials or an invalid/dead shell identifier visibly disable Kubernetes and clear command metadata without restoring a personal target. Correct the input or unlock the inherited keyring and run `direnv reload`; other shells are unaffected. SSH projection is independent of pass/Kubernetes validation and never falls back to another installation's config.
 
 ### Native SSH and public trust
 
 Retain endpoint connection metadata under `sshAccess.endpoints.<name>` in `installation.yaml`: `owner: {kind: provider|vm, id: ...}`, `aliases`, `host`, `user` and optional `port`. Keep guest aliases such as `c1n1` and `cluster-1-node1` on the same endpoint. Normal client authentication uses the prepared workstation's SSH agent and defaults; no public-key selector is generated. An optional endpoint `privateKeyFile` deliberately selects an independently retained absolute private-key path with `IdentitiesOnly yes`. No private key is created or copied.
 
-Activation atomically derives one root `ssh.config`, independently of pass decryption, even before endpoints are recorded. The [one-time workstation adapter](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh) supplies `-F "$BARTL_SSH_CONFIG"` to native SSH, including SSH spawned by Git through `PATH`. Successful generation selects the absolute checkout-local path without choosing a cluster; failed generation clears selection. Known aliases bypass proxy commands; unknown reserved `c<digits>n<digits>` aliases fail closed. The file ends with `Match all` and `Include ~/.ssh/config` for common user defaults, without environment-dependent guards. System `ssh_config` is intentionally not loaded under `-F`; a later explicit `-F` wins naturally. Without selection the adapter runs native SSH unchanged.
+Activation writes `ssh.config` atomically at the installation root and selects it through `BARTL_SSH_CONFIG`, even before endpoints are registered. For native SSH, Git and explicit `-F` usage, see the [SSH adapter, defaults and verification](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#native-installation-ssh).
 
-The common defaults are `StrictHostKeyChecking accept-new` and absolute `UserKnownHostsFile "$WORK_DIR/known_hosts"` for all SSH destinations in the selected installation. First contact automatically retains the presented key (TOFU); match the intended endpoint/resource beforehand and investigate changed-key failures. Explicit command-line options still take precedence. OpenSSH owns this one trust file; activation never creates, truncates or reconstructs it. Keep it across reloads, do not export/synchronize it, and do not retain host keys in inventory. Ignore `/ssh.config` and `/known_hosts` in installation Git; preserve the root loader.
+OpenSSH uses trust on first use (TOFU). Match the endpoint to the provider resource before connecting. OpenSSH keeps the first key in `$WORK_DIR/known_hosts` across reloads. Investigate changed keys instead of resetting trust. Do not export or synchronize host keys or copy them into inventory. Ignore generated `/ssh.config` and `/known_hosts` in installation Git, but retain the root loader.
 
 `certificateAuthorities.<name>` retains certificate-only PEM bundles and relative `files` destinations, reconstructed without secret retrieval. Ignore generated paths in installation Git; deleting them and reloading must reconstruct the same native inputs.
 
 ### Retain guest SSH connection inputs
 
-Before first guest contact, match the provider resource, then retain its endpoint. From the selected cluster's `base/` directory, set `SSH_USER` to the provider's root/debian account. `HOST`, `CLUSTER_ID` and `VM_ID` are the selected provider inputs. The approved public key is still supplied to provisioning, not used as client identity metadata. For deliberately independent private-key access only, set `SSH_PRIVATE_KEY_FILE` to the approved existing absolute path before this block:
+From the selected cluster's `base/` directory, use the verified provider's `HOST`, `CLUSTER_ID` and `VM_ID`. Set `SSH_USER` to the guest administrator (`root` or `debian`). For deliberately independent private-key access only, set `SSH_PRIVATE_KEY_FILE` to the approved existing absolute path. The approved public key belongs in provisioning, not in client metadata.
 
 ```bash
 set -euo pipefail
@@ -291,11 +297,11 @@ fi
 direnv reload
 ```
 
-Continue at the next prompt, then perform the provider procedure's first connection with `ssh -F "$WORK_DIR/ssh.config"`. After first contact, require `ssh -F "$WORK_DIR/ssh.config" -S none -o BatchMode=yes -o StrictHostKeyChecking=yes "$CLUSTER_ID-node1" hostname -s` to equal the retained VM name. Provider administration can use a separate `owner: {kind: provider, id: ...}` endpoint in the same root config; its `credentials.file` is `ssh.config`.
+Continue at the next prompt with the provider's first-contact and hostname checks. On first contact verify the intended endpoint; the provider checks require strict host-key checking after that contact. Proxmox administration may also use a separate provider-owned endpoint in this root config.
 
 ## Follow Kubernetes events
 
-After selecting the cluster in another terminal, run either follower. `Ctrl-c` stops the follower, not the service:
+Follow Kubernetes events from a second terminal with the intended Kubernetes access and `KUBE_CONTEXT` selected. Follow the guest's K3s journal only for a Base VM with retained SSH access. `Ctrl-c` stops either follower, not the service.
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" get events --all-namespaces --watch
@@ -307,13 +313,13 @@ ssh -F "$WORK_DIR/ssh.config" -t "$CLUSTER_ID-node1" 'if [ "$(id -u)" -eq 0 ]; t
 
 ## Prepare service DNS
 
-Use the calling package's declared hostname and observed ingress/SSH address with its existing service-DNS authorization. This also works for standalone packages and supplied clusters. DNS routing is independent of DNS-01 issuance; never use the certificate-runtime key for these operations. DNS changes neither open firewalls nor isolate a retired source.
+Start in the calling package's workstation Bash. Use its declared hostname (`DNS_HOST`), observed ingress or SSH IPv4 (`DNS_IPV4`) and authorized zone (`DNS_ZONE`). In inventory, consult the existing `.dns.provider` and its `.providers` entry; do not register another provider. This works for standalone packages and supplied clusters. Service DNS neither opens firewalls nor isolates a source, and it never uses the certificate-runtime key.
 
-Set `DNS_HOST` to that hostname and `DNS_IPV4` to its actual destination. Select the authorized `DNS_ZONE`; when using installation inventory, read the existing `.dns.provider` binding and `.providers` entry rather than registering another provider. Preserve existing provider support: use its native interface, including the package's deSEC procedure where selected. For hosting.de, continue below.
+Use the selected provider's procedure, including the package's deSEC procedure when applicable. For hosting.de, [inspect DNS](#inspect-hostingde-service-dns) then [create or reuse the initial A record](#create-or-reuse-an-initial-a-record). Use the separate flows to [change an address](#change-a-service-address) or [remove an exact retired value](#remove-unused-service-dns-assignments).
 
 ### Inspect hosting.de service DNS
 
-In the calling package's workstation Bash shell, supply the authorized `HOSTINGDE_OPERATOR_API_KEY` through its protected environment, separately from `HOSTINGDE_API_KEY`. Set `DNS_ZONE` explicitly for standalone operation; otherwise the block reads the retained zone. It reads only the selected zone and prepares native request/readback functions used by creation, replacement and removal below. No Base checkout, VM metadata or new inventory entry is required.
+Provide the authorized service-DNS credential in `HOSTINGDE_OPERATOR_API_KEY`, not the certificate-runtime key. Set `DNS_ZONE` explicitly for standalone operation; otherwise the block derives the zone from the record. It reads the selected zone and prepares the request and readback functions for the next step. It needs no Base checkout, VM metadata or new inventory entry.
 
 ```bash
 set +x
@@ -373,11 +379,11 @@ DNS_RECORDS=$(hostingde_routes <<<"$DNS_BEFORE")
 printf '%s\n' "$DNS_RECORDS" | jq .
 ```
 
-Inspect the printed routing records and confirm authorization before continuing. On a conflict, failed observation or uncertain write, stop and reread the zone before deciding whether another write is needed; do not blindly retry. Respect provider rate limits and `Retry-After`. The [native API](https://www.hosting.de/api/#updating-records-in-a-zone) changes only the records in its add/modify/delete lists; do not replace the zone or whole RRset.
+Inspect the printed routing records and confirm authorization. On conflict, failed observation or an uncertain write, stop and reread the zone before retrying. Respect rate limits and `Retry-After`. The [native API](https://www.hosting.de/api/#updating-records-in-a-zone) changes only the supplied add/modify/delete entries; never replace the whole zone or RRset.
 
 ### Create or reuse an initial A record
 
-Run [Inspect hosting.de service DNS](#inspect-hostingde-service-dns) first. This path permits no existing route, or exactly one A record already matching `DNS_IPV4`. Conflicting A, AAAA or CNAME records require a separately authorized correction, not automatic deletion. New records use `DNS_TTL` (default 3600); an existing matching record keeps its actual TTL. The ACME reference selects 300 for new records.
+After [inspection](#inspect-hostingde-service-dns), require no route or exactly one A record already matching `DNS_IPV4`. Any conflicting A, AAAA or CNAME needs separate authorization. A new record uses `DNS_TTL` (default 3600; the ACME reference uses 300). An existing match keeps its TTL.
 
 ```bash
 : "${DNS_IPV4:?Use the observed destination IPv4}"
@@ -399,11 +405,11 @@ fi
 hostingde_wait
 ```
 
-Review any warning codes; normalization that differs from the intended record fails readback and must be reconciled, not silently accepted. A pending response is not completion. Continue at [Verify service DNS publication](#verify-service-dns-publication), then return to the calling package's source-binding retention and TLS preparation.
+Review warnings and require matching active-zone readback; a pending response is not completion. [Verify publication](#verify-service-dns-publication) before returning to the package's source-binding retention and TLS preparation.
 
 ## Change a service address
 
-Confirm source isolation at the calling package's production-cutover boundary. Set `DNS_HOST`, target `DNS_IPV4` and `DNS_SOURCE_IPV4` from the independently retained source assignment; a current DNS answer alone does not establish ownership. If the source assignment is absent or ambiguous, stop and reconcile it. This sequence changes exactly one A record, with no AAAA or CNAME at the hostname, preserving ID and TTL. For another selected provider use its native interface with the same ownership boundaries.
+Confirm source isolation at the calling package's production-cutover boundary. Set `DNS_HOST` and the observed target `DNS_IPV4`; set `DNS_SOURCE_IPV4` from the independently retained source assignment, not from a live DNS answer. Stop if that assignment is unknown or ambiguous. Change exactly one A record, preserving ID and TTL, with no AAAA or CNAME at the hostname. Use the same ownership boundary with another provider's native interface.
 
 For hosting.de, run [Inspect hosting.de service DNS](#inspect-hostingde-service-dns) in this shell, then:
 
@@ -428,7 +434,7 @@ fi
 hostingde_wait
 ```
 
-Review warnings and require successful readback, then [verify publication](#verify-service-dns-publication). Only after convergence return to the calling package to update its retained address and continue acceptance. Already matching target routing makes no write.
+Review warnings, require successful readback and [verify publication](#verify-service-dns-publication). Only then update the retained address in the calling package and continue acceptance. An already matching target makes no write.
 
 ## Verify service DNS publication
 
@@ -449,13 +455,13 @@ for resolver in 1.1.1.1 8.8.8.8; do
 done
 ```
 
-Require `NOERROR`, authoritative `aa` from every authority, exactly the intended A address and no AAAA/CNAME answers; hosting.de must answer from all three `ns1.hosting.de`, `ns2.hosting.de`, `ns3.hosting.de`. Both recursive answers must match. Allow the previous TTL and negative-cache lifetime to expire and retry within that cache window; do not write again to fix a cached answer. If the window expires, report authoritative versus recursive state and stop the dependent acceptance. The actual administrator and service clients may cache independently; verify their route before useful-service acceptance. DNS publication proves neither TLS, service reachability nor a validated DNSSEC chain. Return to the calling package after convergence.
+Require `NOERROR` and exactly the intended A with no AAAA/CNAME answers from every authority and both recursive resolvers. Each authority must set `aa`; for hosting.de check all three (`ns1.hosting.de`, `ns2.hosting.de`, `ns3.hosting.de`). Wait out previous TTLs and negative-cache lifetimes rather than writing again. If answers still differ after that window, report authoritative versus recursive state and stop dependent acceptance. The actual administrator and service clients can cache separately; check their route before useful-service acceptance. DNS publication proves neither TLS, service reachability nor a validated DNSSEC chain.
 
 ## Remove unused service DNS assignments
 
-Use this from the calling package's removal procedure with its selected hostname and the existing authorization for its service-DNS provider. It also applies to standalone packages and supplied clusters; Base VM metadata is not required. In an installation record, inspect `.dns.provider` and its `.providers` entry and reuse the retained binding. This is service routing, not the separate certificate-runtime credential. Do not create a provider binding or cleanup record just to remove DNS.
+Use the calling package's removal procedure and existing service-DNS authorization. Reuse the retained `.dns.provider` binding where applicable. Standalone packages and supplied clusters need no new provider binding or cleanup record.
 
-Set `DNS_HOST` from the package's retained hostname, `DNS_ZONE` from the authorized zone and `DNS_TYPE`/`DNS_RETIRED_VALUE` from the exact assignment being retired. Repeat only for other selected assignments, such as a separate SSH hostname. Before changing anything, inspect the current authoritative and public answers:
+Set `DNS_HOST` and `DNS_ZONE` to the retained hostname and authorized zone. Select `DNS_TYPE` and `DNS_RETIRED_VALUE` from the exact retired assignment. Repeat only for other selected assignments, such as a separate SSH hostname. Before changing anything, inspect the answers:
 
 ```bash
 set -euo pipefail
@@ -474,9 +480,9 @@ for resolver in 1.1.1.1 8.8.8.8; do
 done
 ```
 
-Confirm the exact assignment belongs to the retired service and is no longer needed by finalization or any surviving consumer. A matching hostname alone does not authorize deletion. If ownership or current use is unclear, stop. For a provider other than hosting.de, use its native console/API with the same exact-value boundaries.
+Confirm the exact value belongs to the retired service and that neither finalization nor a surviving consumer needs it. Stop if ownership or use is unclear. For another provider, use its native interface with the same exact-value boundary.
 
-For hosting.de, run [Inspect hosting.de service DNS](#inspect-hostingde-service-dns) in this shell, then remove only the matching retired record. A hostname now routing to a replacement keeps its replacement values and TTL; an already absent retired value makes no write.
+For hosting.de, [inspect the zone](#inspect-hostingde-service-dns) in this shell then remove only the retired value. Preserve IDs, values and TTLs now serving a replacement. An already absent value makes no write.
 
 ```bash
 DNS_DELETE=$(jq -ce --arg type "$DNS_TYPE" --arg value "$DNS_RETIRED_VALUE" \
@@ -495,21 +501,21 @@ fi
 hostingde_wait
 ```
 
-Review warning codes and require active-zone readback with retained routing records unchanged. Keep all other values in a multi-value RRset; do not delete the whole RRset unless every value is separately selected and authorized. Do not delete the zone, unrelated records, challenge TXT values or provider credentials here.
+Review warnings and require active-zone readback with retained routes unchanged. Do not remove unrelated values, the zone, challenge TXT records or provider credentials. Delete a whole RRset only if every value was separately selected and authorized.
 
-Repeat the DNS command block after the provider confirms the change. Require authoritative `aa` from every server (all three hosting.de authorities where selected) and public recursive answers without the retired assignment and with any replacement/borrowed values intact. `NOERROR` with no matching answer or `NXDOMAIN` after the last record's removal can establish absence; `SERVFAIL`, another DNS error or an empty failed lookup cannot. Cached recursive answers may persist for the previous TTL and negative-cache lifetime; allow that window to expire and repeat rather than changing resolvers to evade the check. If it expires without convergence, report the pending propagation and stop dependent disposal.
+Repeat the DNS observation block. Require `aa` from each authority (all three for hosting.de) and public recursive answers without the retired assignment and with surviving values intact. `NOERROR` without the value or `NXDOMAIN` after the last record can establish absence; a failed lookup cannot. Wait out the previous TTL and negative-cache lifetime without changing resolvers. If answers do not converge, report propagation and stop dependent disposal.
 
-Return to the calling package's remaining cleanup with the selected retired assignments absent and surviving routes unchanged. For certificate retirement continue at [Remove application certificate](docs/k3s.md#remove-application-certificate); for authorized infrastructure disposal continue at [Remove the selected cluster](#remove-the-selected-cluster).
+Return to the package's remaining cleanup. For the next infrastructure step, use [certificate retirement](docs/k3s.md#remove-application-certificate) or [cluster disposal](#remove-the-selected-cluster) as applicable.
 
 ## Remove the selected cluster
 
-Removal destroys the selected VM's node-local application data. Complete the owning package's removal procedure ([Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md#removal), [Forgejo](https://github.com/bartlapp/bartl-forgejo/blob/main/README.md#remove-the-release), [Paperless](https://github.com/bartlapp/bartl-paperless/blob/main/README.md#remove-the-release) or [Restic](https://github.com/bartlapp/bartl-restic/blob/main/README.md#supported-uninstall)), or confirm source retirement. Keep controllers and any backup/DNS access needed by finalization available until that procedure completes. Do not restart a retired source just to uninstall it. Settle backup/data retention and complete [selected service-DNS cleanup](#remove-unused-service-dns-assignments), preserving assignments now serving a replacement.
+Removal destroys the selected VM's node-local application data. Before entering provider scope:
 
-Before removing the VM or its addresses, complete [application certificate cleanup](docs/k3s.md#remove-application-certificate) for its retired certificate consumers. Return here only after the relevant Challenges have finalized (or their source is permanently retired) and their TXT values are absent at the authoritative servers and through public recursion. Keep cert-manager, the DNS webhook, issuer/account and runtime credentials available until cleanup completes on a live cluster. A cluster being destroyed needs no separate cert-manager/webhook uninstall. Shared encrypted DNS credentials and backup history are not cluster-local resources and are not deleted by this procedure.
+1. Complete application finalization through the owning package ([Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md#removal), [Forgejo](https://github.com/bartlapp/bartl-forgejo/blob/main/README.md#remove-the-release), [Paperless](https://github.com/bartlapp/bartl-paperless/blob/main/README.md#remove-the-release), [Restic](https://github.com/bartlapp/bartl-restic/blob/main/README.md#supported-uninstall)), or establish permanent source retirement. Keep any controllers, DNS and backup access needed for finalization. Do not restart a retired source just to uninstall it. Settle backup and data retention.
+2. Complete [service-DNS cleanup](#remove-unused-service-dns-assignments) for retired values only, preserving live replacement routes.
+3. Complete [certificate cleanup](docs/k3s.md#remove-application-certificate) before removing the VM or its addresses. Require finalization of the relevant Challenges (or permanent source retirement) and verify that their TXT values are absent from authoritative and public recursive answers. Keep cert-manager, the webhook, issuer/account and runtime credentials available until cleanup succeeds on a live cluster. Shared encrypted DNS credentials and backup history are outside this disposal.
 
-Then verify managed ownership, native identity and absence of other consumers using the provider's procedure; retain records until resource absence is established.
-
-From the prepared cluster directory, inspect the recorded provider type without entering machine scope or assuming a default provider:
+In the prepared cluster directory, confirm managed ownership and find the provider type from the recorded node and VM. For access-only `management: external`, stop: the external administrator owns removal.
 
 ```bash
 yq -e '.clusters[strenv(CLUSTER_ID)] |
@@ -519,7 +525,7 @@ yq '.vms | map_values(.provider)' "$VALUES"
 yq '.providers | map_values(.type)' "$VALUES"
 ```
 
-Access-only `management: external` targets have no Base infrastructure to remove. The external administrator owns that operation; do not enter either provider procedure. Otherwise continue only with the procedure matching the recorded type:
+Use only the procedure matching the recorded type. It verifies live identity and remaining consumers and keeps the records until resource absence is established.
 
 - `hetzner`: [Remove the selected cluster at Hetzner](docs/hetzner.md#remove-the-selected-cluster).
 - `proxmox`: [Proxmox removal](docs/proxmox.md#remove-the-selected-cluster).
@@ -527,19 +533,16 @@ Access-only `management: external` targets have no Base infrastructure to remove
 
 ## Context regression
 
-With Node.js 22, Bash, direnv and Mike Farah yq on `PATH`, run `node tests/context.mjs` from this checkout. It exercises real directory activation across Hetzner and Proxmox machine, external Kubernetes and application contexts, checks stale-field clearing and refusal boundaries, and contacts no provider or cluster.
+Run the relevant checks from this checkout. They use local fixtures rather than live infrastructure or credentials.
 
-Run `node tests/docs.mjs` for Bash syntax, local links and the provider-free shared procedure. Run `node tests/proxmox.mjs` for image/record transformations, native VM command arguments, checksum failure, guest-policy rendering and scoped record removal. These isolated checks contact no infrastructure.
-
-Run `node tests/service-dns.mjs` for the literal hosting.de creation, replacement and exact-record removal blocks with synthetic API responses. It checks retained IDs/TTLs, shared-value preservation, refusal boundaries and bounded pending readback without credentials or network access.
-
-Run `node tests/inventory.mjs` for native DNS01 issuer/webhook and PVC rendering from typed inventory, including refusal of absent selections. `tests/profiles.mjs` also exercises inline access, independent SSH projection with denied decryption, rebuildable service trust and a public CA bundle larger than a command-line argument.
-
-Run `node --test tests/ssh.mjs` for atomic SSH generation, extraction/write failures, safe paths, parallel generation, native `ssh -G`, direnv reload/leave behavior and moved checkouts. It uses only temporary local fixtures and needs Bash, direnv, yq, jq, OpenSSL and OpenSSH, not Kubernetes or pass credentials.
-
-Run `node tests/naming.mjs` for both providers' customer-prefixed names, later cluster numbers, unchanged retained names, guest-hostname checks and the explicit K3s node-name argument. It executes the recipe transformations and stubbed hostname handoffs without infrastructure access.
-
-Run `node tests/profiles.mjs` for public profile projection, synthetic pass/ExecCredential validation, real two-interactive-shell direnv isolation, native kubectx/kubens mutation and subdirectory/reload persistence, inherited target isolation, selected-provider credential scope/reload/failure, fail-closed kubectl refusal, and conservative live/orphan-slot collection. It additionally needs native kubectl, kubectx, kubens, Helm, hcloud, jq and OpenSSL. Kubernetes/Helm authentication is exercised against an isolated localhost TLS fixture with synthetic credentials; SSH effective configuration is inspected without connecting. These checks use no live infrastructure, personal configuration changes or real credentials.
+- `node tests/context.mjs`: real direnv activation for machine, external Kubernetes and application scopes, stale-field clearing and refusal boundaries. It needs Node.js 22, Bash, direnv and Mike Farah yq.
+- `node tests/docs.mjs`: Bash syntax, local links and provider-free K3s procedure.
+- `node tests/proxmox.mjs`: image and inventory transforms, native VM arguments, checksum failure, guest-rule rendering and scoped record removal.
+- `node tests/service-dns.mjs`: literal creation, replacement and exact-record removal blocks with synthetic API responses. Checks IDs/TTLs, surviving values, refusal and bounded pending readback.
+- `node tests/inventory.mjs`: typed DNS-01 and PVC rendering and refusal of missing selections.
+- `node --test tests/ssh.mjs`: atomic SSH generation, extraction/write failures, safe paths, parallel generation, native `ssh -G`, direnv reload/leave and moved checkouts. It needs Bash, direnv, yq, jq, OpenSSL and OpenSSH, not Kubernetes or pass credentials.
+- `node tests/naming.mjs`: recorded names across cluster numbers and resumption, guest-hostname checks and the explicit K3s node-name argument.
+- `node tests/profiles.mjs`: public access and trust projection, synthetic `pass` data and a public CA bundle larger than an argument, independent SSH with failed decryption, shell isolation and native context/namespace selection, target clearing, selected-provider credential scope and reload, fail-closed access and orphan cleanup. It also needs kubectl, kubectx, kubens, Helm, hcloud, jq and OpenSSL. Kubernetes/Helm use a localhost TLS fixture; SSH inspection makes no connection.
 
 ## License
 

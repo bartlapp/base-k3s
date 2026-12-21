@@ -1,14 +1,14 @@
 # Common single-node K3s procedure
 
-Use this after [Hetzner provisioning](hetzner.md#continue-with-k3s) or [Proxmox provisioning](proxmox.md). It installs the single-node K3s profile on Debian 13 amd64: Traefik preserving client source addresses, node-local storage, the bundled NetworkPolicy controller and cert-manager. It supplies neither HA nor replicated storage; application packages own backups.
+Use [cluster bootstrap](#install-k3s) for a new Base VM. For a usable cluster, skip bootstrap and go to [DNS-01 issuer setup](#prepare-dns-01-issuance), [application certificates](#prepare-an-application-certificate), [external PVC rendering](#render-an-external-pvc) or [certificate retirement](#remove-application-certificate). For an independently administered cluster, use the [supplied-access procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#use-supplied-cluster-access) instead of installing K3s.
 
 ## Install K3s
 
 ### Check the provider handoff
 
-Start after the provider handoff with the VM's observed IPv4 API endpoint and retained `ssh.config`. The SSH account is root or an administrator with passwordless sudo; networking, capacity and guest egress have been checked in the provider procedure.
+Start after the [Hetzner](hetzner.md#continue-with-k3s) or [Proxmox](proxmox.md#enable-automatic-startup-and-continue) handoff. Require the recorded guest IPv4 API endpoint, working SSH as root or a user with passwordless sudo, and successful provider networking, capacity and egress checks.
 
-Enter cluster scope, not provider `base/` scope:
+Work in the selected cluster directory, not its `base/` directory. If you have not entered it yet, use:
 
 ```bash
 cd "$WORK_DIR/clusters/$CLUSTER_ID"
@@ -24,7 +24,7 @@ HOST=${API_ENDPOINT#https://}
 HOST=${HOST%:6443}
 ```
 
-The K3s Pod range `10.42.0.0/16` and Service range `10.43.0.0/16` must not overlap the site's networks. For first provisioning, retain this recipe's selected version and profile before bootstrap; existing conflicting selections block creation rather than being silently overwritten:
+Confirm neither the Pod range `10.42.0.0/16` nor the Service range `10.43.0.0/16` overlaps the site's networks. Record the pinned version and profile before bootstrap; a conflicting existing selection blocks creation.
 
 ```bash
 export K3S_VERSION='v1.36.5+k3s1'
@@ -40,7 +40,7 @@ yq -i '.clusters[strenv(CLUSTER_ID)].configuration |=
 
 ### Bootstrap the VM
 
-Run this block on the workstation for a VM without K3s. SSH runs it as root, using the existing administrator's sudo access where needed. K3s reads the Traefik configuration during bootstrap to preserve client source addresses. The installer retains the verified guest hostname as its explicit Kubernetes node name; later hostname changes must not silently change that node identity.
+Run on the workstation only for a guest without K3s. SSH runs the block as root or via passwordless sudo. Set Traefik to preserve client addresses before K3s starts, and use the verified guest hostname as the explicit node name. Later hostname changes must not silently change the node's identity.
 
 ```bash
 ssh -F "$WORK_DIR/ssh.config" -S none -o BatchMode=yes "$CLUSTER_ID-node1" \
@@ -76,11 +76,11 @@ systemctl status k3s --no-pager
 REMOTE
 ```
 
-Require K3s to be active. The block returns to the workstation automatically. On failure, inspect the existing service and journal through the retained SSH account; do not replay bootstrap over a partial installation.
+Require K3s active. If bootstrap fails, inspect the service and [K3s journal](../README.md#follow-kubernetes-events) through retained SSH; do not replay bootstrap over a partial installation.
 
 ## Enable workstation access
 
-On the workstation, retrieve the new cluster's first-access kubeconfig. It grants cluster-admin access; keep it private. For a two-store installation this is a temporary bootstrap input, retained only until encrypted native exec access below works; the standalone supplied-kubeconfig path can retain it independently. Never write secret-bearing configuration into the generated terminal `KUBECONFIG`. The file becomes usable only after configuration succeeds:
+Retrieve the first-access kubeconfig on the workstation. It grants cluster-admin access; keep it private and do not write credentials into the generated terminal `KUBECONFIG`. The block prepares and checks a separate file for the new cluster:
 
 ```bash
 yq -e '.clusters[strenv(CLUSTER_ID)].kubeconfig | select(has("context") and (length == 1))' "$VALUES" >/dev/null
@@ -94,25 +94,29 @@ export KUBECONFIG="$RETAINED_KUBECONFIG"
 kubectl --kubeconfig "$RETAINED_KUBECONFIG" --context "$KUBE_CONTEXT" get --raw='/readyz'
 ```
 
-The export selects this new cluster's first-access file for the following bootstrap sections in the same shell and prepared cluster directory, even if the installation's generated public-profile config contains only older clusters. If direnv reloads before you finish bootstrap, repeat `export KUBECONFIG="$RETAINED_KUBECONFIG"` before continuing.
+The explicit export selects this new cluster even if the generated public kubeconfig lists only older clusters. If continuing with independently retained native access, skip the next two blocks and [install cert-manager](#install-certificate-management). If direnv reloads before you finish, restore the bootstrap selection with `export KUBECONFIG="$RETAINED_KUBECONFIG"`.
 
-For a two-store installation, first preserve the target across the README's installation-root detour:
+For two-store access, save the selected cluster directory before the access check takes you to the installation root:
 
 ```bash
 ACCESS_CLUSTER_DIRECTORY="$WORK_DIR/clusters/$CLUSTER_ID"
 ```
 
-Now complete [Retain first or existing native access](../README.md#retain-first-or-existing-native-access): it records inline public access in YAML, stores the issued ExecCredential in the selected encrypted sibling store, checks useful access and removes the unneeded bootstrap file. It does not rotate credentials. Standalone supplied-file operation may skip this step and keep using the explicit native file without pass. After the two-store step, return to the preserved cluster directory; root activation has cleared `CLUSTER_ID`:
+Follow [Retain first or existing native access](../README.md#retain-first-or-existing-native-access) in this cluster directory using the prepared sibling store. The procedure checks encrypted access before removing the plaintext copy and leaves you at the installation root.
+
+### Return from two-store access preparation
+
+After that check succeeds, return to the saved directory:
 
 ```bash
 cd "$ACCESS_CLUSTER_DIRECTORY"
 ```
 
-Continue at the next prompt with the profile-mode `KUBECONFIG` and reloaded cluster metadata, then install certificate management below.
+At the next prompt, use the regenerated public kubeconfig and reloaded `KUBE_CONTEXT` for certificate management.
 
 ## Install certificate management
 
-Install cert-manager and its CRDs. This step requires neither DNS credentials nor public HTTP-01 access. Applications consume TLS Secrets; certificate issuance and renewal are separate cluster preparation.
+In the cluster's workstation Bash with its first-access or pass-backed kubeconfig selected, install cert-manager and its CRDs. DNS access and public HTTP-01 ingress are not needed for this step.
 
 ```bash
 helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --kube-context "$KUBE_CONTEXT" \
@@ -122,7 +126,7 @@ helm install cert-manager oci://quay.io/jetstack/charts/cert-manager --kube-cont
 
 ## Verify the base
 
-On the workstation:
+Use the same explicit cluster access from the workstation:
 
 ```bash
 kubectl --context "$KUBE_CONTEXT" wait node --all --for=condition=Ready --timeout=180s
@@ -143,27 +147,27 @@ helm version --short
 helm --kube-context "$KUBE_CONTEXT" list --all-namespaces
 ```
 
-Require a Ready node, six available deployments, default `local-path` storage and Traefik ingress with `externalTrafficPolicy: Local`. Application allowlists still own admission; their acceptance checks verify allowed and denied requests through the actual route. Check that the reported internal node IPv4 belongs to the intended node network and that the workstation reaches the recorded API endpoint. Provider firewall/routing verification remains in the selected provider procedure. The policy-rule check establishes controller setup, not application traffic isolation. Storage is node-local, not replicated.
+Require the Ready node on the intended internal IPv4 network, a reachable recorded API endpoint, all six deployments available, default `local-path` storage and Traefik ingress with `externalTrafficPolicy: Local`. The policy-rule check confirms NetworkPolicy controller setup, not application isolation. Verify each application's allowed and denied access through the real route in its own acceptance.
 
 After a guest reboot, readiness can precede container recovery. Check actual application access and persistent data before treating the service as recovered.
 
 ### Retain access and continue
 
-Creation is complete. In a fresh Bash shell, follow the Operator manual's [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) to check retained access without the creation shell's exported targets. Stop here for a base-only installation.
+Check retained access in a fresh Bash, without creation-shell exports. For public profiles use [daily operation](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#daily-operation) and select the intended cluster. For independently retained native access enter the cluster directory, wait for direnv, and require the intended nodes with `kubectl --kubeconfig "$CLUSTER_WORK_DIR/kubeconfig" --context "$KUBE_CONTEXT" get nodes`. On Proxmox, complete [LAN admission checks](proxmox.md#check-and-maintain-guest-admission) as the endpoints become available. Stop here for a base-only installation.
 
-For a selected application, hand over the actual cluster directory and shared `installation.yaml`; enter cluster scope, not `base/`, before following its README, for example [Keycloak](https://github.com/bartlapp/bartl-keycloak/blob/main/README.md). Prepare certificates separately below, or supply existing TLS Secrets. Packages own their Secret bindings, credentials and backups.
+Hand over the actual cluster directory and `installation.yaml`. Follow [Add a service](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#add-a-service) from the installation root. The selected package owns its credentials, TLS Secret binding and backups. If it needs a new DNS-01 certificate, prepare the issuer once per cluster, then issue the package's certificate when its procedure calls for it. Alternatively, supply its TLS Secret independently.
 
 ## Prepare DNS-01 issuance
 
-Use [hosting.de](#hostingde) with the unmodified upstream lego webhook. DNS-01 needs outbound HTTPS/DNS, not public HTTP-01 ingress. Certificate issuance stays independent of application releases; independently supplied TLS Secrets remain supported. Before runtime installation in a two-store installation, complete [Retain the supplied DNS credential](#retain-the-supplied-dns-credential). Standalone operation may keep the supplied environment input independently, without a pass store.
+Use this only for DNS-01 issuance. If using a supplied TLS Secret, skip issuer and webhook setup. DNS-01 needs outbound HTTPS/DNS, not public HTTP-01 ingress. Start in the selected cluster with usable Kubernetes access and cert-manager. For the two-store path [retain or retrieve the supplied DNS runtime key](#retain-the-supplied-dns-credential); for standalone use supply the key independently in `HOSTINGDE_API_KEY`. Both continue at [hosting.de](#hostingde).
 
 ### Retain the supplied DNS credential
 
-Start with tracing disabled and the installation's approved encrypted store selected through the [operating-identity procedure](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#select-the-operating-identity). Use only the authorized zone-scoped certificate runtime key, never the separate provider administration/operator token. Do not obtain a new token, initialize recipients or expand provider permissions here.
+Use the [prepared operating identity and encrypted store](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#select-the-operating-identity), with tracing off. Use the authorized zone-scoped certificate runtime key, never the service-DNS operator key. Do not initialize recipients, issue a token or widen permissions here.
 
-Select `DNS_PROVIDER_ENTRY` explicitly from `.providers` and `DNS_ZONE` from the authorized grant. One hosting.de provider record owns this zone/grant's runtime credential for all clusters. If `.dns.provider` identifies that runtime record, select its recorded ID; if it identifies the separate service-DNS operator credential, leave it unchanged and explicitly select the runtime record instead. Do not infer the credential entry from a cluster ID.
+Select one hosting.de `DNS_PROVIDER_ENTRY` in `.providers` and its granted `DNS_ZONE` for all clusters sharing that grant. If `.dns.provider` points to the runtime binding, reuse its ID; if it points to the separate operator binding, leave it unchanged and select the runtime binding explicitly. Do not infer the ID from the cluster.
 
-Only when no canonical runtime binding exists, select an unused provider ID and `DNS_PASS_ENTRY` once. Preserve an existing encrypted entry's exact path, even if it is named under `clusters/cluster-1/`; do not rename or copy ciphertext to fit a naming convention. Inspect `.providers` and existing credential references first. With the supplied runtime key already in `HOSTINGDE_API_KEY`, register the reference:
+If the runtime binding already exists, skip registration. Otherwise select an unused provider ID and the retained `DNS_PASS_ENTRY`. Preserve any existing entry's exact path, even if it is named for a cluster. With the supplied runtime key in `HOSTINGDE_API_KEY`, register the reference:
 
 ```bash
 set +x
@@ -183,7 +187,7 @@ yq -i '.providers[strenv(DNS_PROVIDER_ENTRY)] = {
 }' "$VALUES"
 ```
 
-Validate the record with the [matching schema and validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record). Verify the store's existing recipients against the approved access grant first. Retain the supplied bytes once, or compare an already retained value without overwriting it. This block also checks a supplied key against an existing canonical binding:
+Validate a new binding with the [matching schema and validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record). Confirm the store's existing recipients against the grant. For initial retention or comparison with an already supplied value, use this block; it does not overwrite encrypted entries:
 
 ```bash
 set +x
@@ -205,7 +209,7 @@ pass show "$DNS_PASS_ENTRY" | cmp -s <(printf %s "$HOSTINGDE_API_KEY") -
 unset HOSTINGDE_API_KEY
 ```
 
-Commit the binding and encrypted entry through the installation's custody procedure before runtime use. On every subsequent cluster or fresh shell, skip registration and retention. Select the same canonical provider ID and authorized zone, then retrieve the retained key:
+For initial setup, [retain the binding and encrypted entry](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#retain-local-repositories) before runtime use. When the binding and entry already exist, skip registration and retention. In each selected cluster shell, select the same provider ID and zone and read the retained key:
 
 ```bash
 set +x
@@ -225,17 +229,19 @@ test -n "$HOSTINGDE_API_KEY"
 export HOSTINGDE_API_KEY
 ```
 
-Continue with hosting.de below in each selected cluster. Runtime Kubernetes Secrets are per-cluster copies of this one retained key, not additional credential registrations. Unset the temporary environment value after use. The operator credential remains outside runtime and is never retrieved by these blocks.
+Continue below with this environment value. Each cluster gets a runtime copy of the one retained key. Unset the temporary environment value after use.
 
 ### hosting.de
 
-Start in the cluster's workstation Bash shell with cert-manager installed, explicit `KUBECONFIG`/`KUBE_CONTEXT`, Helm, kubectl, Mike Farah yq v4, jq and dig. Supply only the authorized zone-scoped runtime credential as `HOSTINGDE_API_KEY`; never use a provider operator/admin token in Kubernetes. Keep tracing off. Complete encrypted retention above first for the two-store path. Verify the selected zone's authoritative servers and public delegation agree before issuing. Do not recreate zones or change delegation/DNSSEC here.
+In the cluster's workstation Bash, require cert-manager, explicit Kubernetes access, Helm, kubectl, yq v4, jq and dig. Keep tracing off. Compare authoritative servers with public delegation before issuing; do not recreate zones or change delegation or DNSSEC.
 
 Use chart 1.6.2 from the [pinned upstream source](https://github.com/yxwuxuanl/cert-manager-lego-webhook/tree/56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e). Its [solver configuration](https://github.com/yxwuxuanl/cert-manager-lego-webhook/blob/56e117a10b3973dfbdc81aba2033e5f2d7b5ea6e/internal/solver/config.go) requires omitting `envs`, even an empty map, to use `envFrom.secret`. Never install the stock chart directly: render and restrict its broad Secret/configmap grants below.
 
 The webhook can read the selected issuer's ACME account Secret and DNS runtime Secret, and list/watch Challenges across namespaces. Use one selected ClusterIssuer and its account only. Inspect the cert-manager deployment's arguments: its cluster-resource namespace must be the webhook namespace (`cert-manager` here). Stop if configured differently; do not expand privileges to compensate.
 
-Choose the authorized service suffix and ACME server once; keep caller-supplied values. Use staging for a disposable exercise and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/records/reference-installation/README.md#prepare-test-client-trust), never disabled TLS verification.
+For standalone operation, set `CLUSTER_ID` and `CLUSTER_WORK_DIR` explicitly and supply an equivalent nonsecret record as `VALUES`; no Base provisioning or `pass` is needed. Retain the record without credentials.
+
+If a TLS selection is already retained, [use that record](#derive-retained-issuer-and-storage-inputs) instead of running the two new-selection blocks. For a new selection, set the authorized service suffix once and keep any caller-supplied ACME server. For a disposable exercise use staging and [client-scoped trust](https://github.com/bartlapp/bartl-app/blob/main/records/reference-installation/README.md#prepare-test-client-trust), never disabled TLS verification.
 
 ```bash
 set +x
@@ -249,7 +255,7 @@ export ACME_SERVER=${ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory
 dig +trace "$DNS_SUFFIX" SOA
 ```
 
-In an inventory-backed installation, retain this new selection once, validate it with the [installation validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record), then continue below. On resumption reuse the existing selection, not this registration block:
+Record the new selection and check it with the [installation validator](https://github.com/bartlapp/bartl-app/blob/main/README.md#validate-an-installation-record) before rendering:
 
 ```bash
 yq -e '.tls[strenv(CLUSTER_ID)] == null' "$VALUES" >/dev/null
@@ -264,11 +270,9 @@ yq -i '.tls[strenv(CLUSTER_ID)] = {
 }' "$VALUES"
 ```
 
-A standalone operator may supply an equivalent nonsecret record as `VALUES` and select `CLUSTER_ID`/`CLUSTER_WORK_DIR` explicitly; no pass store or Base provisioning is required. Retain that record independently without credentials.
-
 ### Derive retained issuer and storage inputs
 
-Select `TLS_SELECTION` from the retained record. Retrieve `HOSTINGDE_API_KEY` through its canonical provider reference or independently retained protected input. The following blocks derive local inputs; resource changes begin at the explicit apply steps.
+For DNS-01, select the cluster's retained TLS record. The rendering blocks do not change the cluster. For PVCs, go directly to [Render an external PVC](#render-an-external-pvc); they do not depend on DNS-01.
 
 ```bash
 set -euo pipefail
@@ -390,7 +394,7 @@ EOF
 
 Inspect the final manifest's roles and bindings before applying; never apply `dns01-webhook.stock.yaml`. Use this restricted render for upgrades too, not stock `helm install` or `helm upgrade`; kubectl owns these objects. A chart-version change requires source review and the RBAC fixtures.
 
-Only when preparing a target without this webhook, retrieve the retained runtime key through its responsible custody reference, create its runtime copy, then apply the restricted render:
+Only for a new target without this webhook, use the previously retrieved `HOSTINGDE_API_KEY` to create its runtime Secret and apply the restricted manifest:
 
 ```bash
 set +x
@@ -410,13 +414,13 @@ kubectl --context "$KUBE_CONTEXT" wait clusterissuer/"$(yq -er '.tls[strenv(TLS_
   --for=condition=Ready --timeout=2m
 ```
 
-Issuer Ready confirms ACME registration, not DNS validation. Continue with [Prepare an application certificate](#prepare-an-application-certificate), then [renewal and endpoint adoption](#check-renewal-and-endpoint-adoption). Check authoritative and public TXT answers during the Challenge and confirm its value is removed afterwards without removing unrelated values. On failure inspect CertificateRequest, Order, Challenge and webhook logs, preserve the account and fix DNS/permissions; do not recreate the issuer or widen grants. On resumption inspect the selected deployment, ClusterIssuer and Roles, and reuse custody rather than recreating the runtime Secret.
-
-For teardown, follow [Remove application certificate](#remove-application-certificate). Application uninstall does not remove these independently managed Certificates or suspend renewal.
+Issuer Ready confirms ACME registration, not DNS validation. Return to the application procedure and [issue the application certificate](#prepare-an-application-certificate) once its namespace and connection declaration exist. On resumption inspect the deployment, issuer and roles; reuse the runtime Secret rather than recreating it.
 
 Ignore derived `dns01-issuer.yaml`, `dns01-webhook.values.yaml`, `dns01-webhook.stock.yaml` and `dns01-webhook.yaml` in installation Git.
 
-For each application-owned external PVC, retain `storage.<selection>` with `deployment`, `name`, `size`, `accessModes`, optional `storageClass` and `volumeMode`; deployment owns its cluster and namespace. Do not infer claims from existing files or inspect live claims as permission to resize them. Select one retained claim and derive its native input before the owning package's ordinary procedure:
+### Render an external PVC
+
+Use the selected application deployment and its recorded `storage.<selection>` with `deployment`, `name`, `size`, `accessModes` and optional `storageClass` and `volumeMode`. The deployment supplies cluster and namespace; no TLS resources are needed. Do not infer the claim from working files or treat a live claim as authorization to resize it.
 
 ```bash
 export STORAGE_SELECTION=forgejo-state
@@ -436,13 +440,13 @@ yq -o=json '.storage[strenv(STORAGE_SELECTION)]' "$VALUES" |
   yq -P > "$CLUSTER_WORK_DIR/$STORAGE_SELECTION.pvc.yaml"
 ```
 
-The owning package's procedure applies the selected claim after namespace creation and verifies binding/capacity. Keep generated PVC YAML ignored/rebuildable.
+Return to the owning package to apply the claim after namespace creation and verify binding and capacity. Keep generated PVC YAML ignored and rebuildable.
 
 ## Prepare an application certificate
 
-Start in the calling package's workstation shell after its namespace and connection declaration exist. The package supplies `KUBE_CONTEXT`, `NS`, `TLS_HOST` and `TLS_SECRET`. The cluster's `letsencrypt-dns01` issuer must already be prepared above. Use the same handoff on an independent recovery target; never copy a predecessor's Secret.
+Use the calling package's workstation shell after its namespace and connection declaration exist. It supplies `KUBE_CONTEXT`, `NS`, `TLS_HOST` and `TLS_SECRET`. For a supplied certificate, use the package's `kubectl create secret tls` command with the chain covering `TLS_HOST` and its matching key. The supplier remains responsible for renewing that same Secret; no issuer or Certificate creation is needed.
 
-Before first issuance, inspect the challenge name at the authoritative DNS servers. Require no unrelated TXT value or competing issuance for this name:
+For DNS-01, require the [prepared `letsencrypt-dns01` issuer](#prepare-dns-01-issuance). On an independent recovery target use the same procedure, not a copied predecessor Secret. Before first issuance, inspect the challenge name at the authorities:
 
 ```bash
 CERT_DNS_ZONE=$(dig "$TLS_HOST" SOA +noall +answer +authority | awk '$4 == "SOA" {print $1; exit}')
@@ -450,6 +454,11 @@ test -n "$CERT_DNS_ZONE"
 for server in $(dig +short "$CERT_DNS_ZONE" NS); do
   dig @"$server" "_acme-challenge.$TLS_HOST" TXT +norecurse +noall +comments +answer
 done
+```
+
+Require no unrelated TXT value or competing issuance for this name before creating the Certificate. While issuance is underway, check authoritative and public TXT answers from another workstation shell; afterward confirm that its TXT value was removed without deleting unrelated values.
+
+```bash
 kubectl --context "$KUBE_CONTEXT" -n "$NS" create -f - <<EOF
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -469,15 +478,13 @@ kubectl --context "$KUBE_CONTEXT" -n "$NS" get secret "$TLS_SECRET" \
   openssl base64 -d -A | openssl x509 -noout -subject -issuer -dates -text
 ```
 
-Require the selected hostname in the `X509v3 Subject Alternative Name` section. Return to the package's installation step with the ready TLS Secret. Application DNS must reach the intended ingress for HTTPS access, but its A/AAAA route is not required for DNS-01 validation. Stopping or removing the application does not suspend this independently owned Certificate's renewal.
+Require `TLS_HOST` in the `X509v3 Subject Alternative Name` section. Return to the package with the Ready TLS Secret. DNS-01 does not need the application's A/AAAA route; useful HTTPS access still requires routing to the intended ingress. Application stop or uninstall does not suspend this Certificate's renewal. Use [certificate retirement](#remove-application-certificate) when the consumer is retired.
 
-On resumption, inspect the existing Certificate and Secret instead of recreating them. On failure, inspect `kubectl --context "$KUBE_CONTEXT" -n "$NS" get certificate,certificaterequest,order,challenge` and `kubectl --context "$KUBE_CONTEXT" -n "$NS" describe challenge`. Correct the reported provider, credential, DNS or propagation problem, then repeat the wait. Do not switch solver, copy a certificate or bypass TLS verification.
-
-For an independently supplied certificate, skip issuer and Certificate creation. Use the calling package's `kubectl create secret tls` command with a chain covering `TLS_HOST` and its matching key. Its existing supplier remains responsible for renewal of that same Secret; there is no application mode switch.
+On resumption inspect the existing Certificate and Secret; do not recreate them. On failure inspect `kubectl --context "$KUBE_CONTEXT" -n "$NS" get certificate,certificaterequest,order,challenge`, `kubectl --context "$KUBE_CONTEXT" -n "$NS" describe challenge` and webhook logs. Fix the DNS, propagation or permissions problem and repeat the wait. Preserve the issuer and account; do not widen grants, switch solvers, copy a certificate or bypass TLS verification.
 
 ## Check renewal and endpoint adoption
 
-cert-manager schedules renewal. To deliberately exercise it, use the [prepared workstation's cmctl](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#cert-manager-administration-and-renewal-tests) with the same application variables and validating client trust. The endpoint check requires curl 7.88 or newer with a TLS backend supporting `--write-out '%{certs}'` (OpenSSL, GnuTLS, Schannel or Rustls); inspect `curl --version` before requesting renewal. If unavailable, stop and arrange a compatible workstation curl explicitly; do not install tools automatically or fall back to an unsupported backend. Supply `CLIENT_CA_BUNDLE` as the client's complete public or test CA bundle. Record the current leaf serial in the shell, then request renewal:
+cert-manager renews automatically. Use this check to exercise renewal and adoption after the application has a usable HTTPS route, not as a prerequisite to installing it. Use the [prepared `cmctl`](https://github.com/bartlapp/bartl-app/blob/main/docs/operator-manual.md#cert-manager-administration-and-renewal-tests) and the application variables above. Inspect `curl --version`: require curl 7.88 or newer with a TLS backend supporting `--write-out '%{certs}'` (OpenSSL, GnuTLS, Schannel or Rustls). If unavailable, stop and arrange a compatible client. Set `CLIENT_CA_BUNDLE` to the client's complete public or test CA bundle, record the old leaf serial and request renewal:
 
 ```bash
 set -euo pipefail
@@ -499,7 +506,7 @@ ENDPOINT_SERIAL=$(curl --cacert "$CLIENT_CA_BUNDLE" --silent --show-error --outp
 test "$ENDPOINT_SERIAL" = "$NEW_SERIAL"
 ```
 
-Curl verifies the chain and hostname and supplies the certificate from that same HTTPS connection to `openssl x509`, which also works with macOS LibreSSL. Its leaf serial must match the renewed Secret and differ from the old serial. An HTTP authentication response such as 401 is acceptable for this TLS check, so do not add `--fail`. Missing, unsupported or malformed certificate output must stop the check, not bypass it. Then repeat useful HTTPS acceptance. Traefik adopts the ingress Secrets without application restarts, including Restic's native authenticated backend. Do not force a restart to make this check pass. A deliberately stopped application must remain stopped; check its current runtime intent and owned Pods during renewal, then test useful service after an explicit ordinary start.
+Curl validates the hostname and chain and extracts the leaf from that same HTTPS connection. Require its serial to match the renewed Secret and differ from the old serial. An HTTP response such as 401 is acceptable for this TLS check; malformed, unsupported or missing certificate output is not. Then repeat useful HTTPS acceptance. Traefik adopts the renewed Secret without an application restart, including for Restic's authenticated backend. Do not force a restart. To check a deliberately stopped application, verify its runtime intent and owned Pods during renewal, then check useful service after an explicit ordinary start.
 
 Confirm challenge cleanup at every authoritative server:
 
@@ -516,11 +523,11 @@ Require authoritative answers with no run-owned TXT value and no pending challen
 
 ## Remove application certificate
 
-Use the retired application's workstation shell and retained `KUBE_CONTEXT`, `NS`, `TLS_HOST` and `TLS_SECRET` from its package procedure. First complete the package's required stop/final capture and finalization; keep any controllers, backup access and DNS access it still needs. Perform certificate cleanup before deleting its namespace or the cluster. If the certificate or Secret is needed for retained-state reinstall or by any surviving consumer, keep it and its renewal owner.
+Use the retired application's workstation shell and retained `KUBE_CONTEXT`, `NS`, `TLS_HOST` and `TLS_SECRET`. Complete the package's required stop, final capture and finalization first. Keep any controllers, DNS and backup access needed for finalization; clean up certificates before removing the namespace or cluster. Keep a Certificate, Secret and renewal owner needed for retained-state reinstall or any surviving consumer.
 
-For an independently supplied certificate, skip the managed Certificate/Challenge steps below and use its supplier's retirement procedure. Preserve shared issuance/renewal resources. On a live cluster, the selected Secret may be deleted through the conditional Secret-deletion step below; otherwise return to the calling package after supplier-owned cleanup.
+For a supplied certificate, follow the supplier's retirement procedure, not the managed Certificate/Challenge steps. If the cluster is live and the selected Secret is no longer needed, use the conditional Secret-deletion step below; otherwise return after supplier cleanup.
 
-If the source cluster is unavailable and has already been permanently retired, do not restart it just for uninstall. Skip all live-cluster commands below. Use the retained issuance identity and authorized DNS-provider access to inspect and remove only its confirmed leftover challenge values, perform the DNS-check block below, then return to the caller. Unreachability alone does not establish retirement; unresolved source execution still blocks disposal.
+For an unavailable, permanently retired cluster, skip all Kubernetes commands. Inspect its retained issuance identity through the authorized DNS provider, remove only confirmed leftover challenge values, perform the DNS check below and return. Unreachability alone does not establish retirement.
 
 For the Certificate created by [Prepare an application certificate](#prepare-an-application-certificate), inspect its identity and active issuance before deleting only that selected Certificate:
 
@@ -553,7 +560,7 @@ for resolver in 1.1.1.1 8.8.8.8; do
 done
 ```
 
-Certificate deletion alone does not establish dependent Challenge cleanup. Require its Challenges to have disappeared and successful authoritative/public DNS answers with none of their run-owned TXT values; preserve pre-existing or other consumers' values. For delegated challenge names, check their actual authoritative target too. If cleanup is stuck, inspect the affected Challenge and webhook logs, restore the required access and repeat these checks. Do not bypass finalizers. If provider cleanup failed, inspect the selected zone through its authorized provider interface and remove only the confirmed run-owned leftover record IDs/values, not an entire zone or a shared TXT RRset.
+Require the selected Challenges to have disappeared on a live cluster and successful authoritative and public answers without their TXT values. Check the actual authoritative target for delegated challenge names. If cleanup is stuck, inspect the Challenge and webhook logs, restore the required access and repeat the checks. Do not bypass finalizers. If the provider cleanup fails, remove only the confirmed leftover IDs/values through the authorized provider interface, not a zone or shared TXT RRset.
 
 The TLS Secret may survive Certificate deletion. Only when no other consumer needs it and its retention decision permits deletion:
 
@@ -561,6 +568,4 @@ The TLS Secret may survive Certificate deletion. Only when no other consumer nee
 kubectl --context "$KUBE_CONTEXT" -n "$NS" delete secret "$TLS_SECRET" --wait=true --timeout=2m
 ```
 
-Return to the calling package's remaining namespace/data disposition, or [Remove the selected cluster](../README.md#remove-the-selected-cluster). The return checkpoint is completed application finalization (or established permanent source retirement), no relevant Challenges able to continue and no run-owned challenge TXT values. Do not remove service DNS now used by a replacement.
-
-No separate cert-manager/webhook uninstall is needed before VM disposal. Keep shared issuers, accounts, runtime credentials and cert-manager available to their remaining consumers. Retain the encrypted provider credential until its authorized lifetime ends.
+Once finalization is complete (or permanent source retirement is established), no selected Challenges can continue and their TXT values are absent, return to the calling package or [Base cluster removal](../README.md#remove-the-selected-cluster). Keep service DNS used by a replacement, and leave shared issuers, accounts, credentials and cert-manager available to their remaining consumers. Keep the encrypted provider credential for its authorized lifetime. No separate cert-manager or webhook uninstall is needed for VM disposal.
